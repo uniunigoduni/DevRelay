@@ -6,7 +6,7 @@ import { readFile, writeFile, mkdir, readdir, rm, chmod } from "node:fs/promises
 import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { electronSpawnEnvironment } from "./electron-environment.mjs";
+import { electronSpawnEnvironment, electronWindowArguments } from "./electron-environment.mjs";
 import { ensureNotoSansMono } from "./font-setup.mjs";
 import { connectionLabel, connectionPublicUrl, ensureSetupState } from "./setup/setup-state.mjs";
 import { classifyGuiHostHeartbeat, isGuiHostRecoverySignal, shouldResumeRuntimeAfterGuiRecovery } from "./gui-host-watchdog.mjs";
@@ -682,7 +682,7 @@ async function launchWindow() {
   lastHostHeartbeatAt = 0;
   lastHostHeartbeatStatus = "healthy";
   windowReady = false;
-  const hostArgs = [electronHostPath,
+  const hostArgs = electronWindowArguments(electronHostPath, [
     "--devrelay-url", url,
     "--devrelay-mode", "main",
     "--devrelay-title", "DevRelay",
@@ -690,7 +690,7 @@ async function launchWindow() {
     "--devrelay-user-data", path.join(stateDir, "electron-main-profile"),
     "--devrelay-width", "780", "--devrelay-height", "560",
     "--devrelay-min-width", "480", "--devrelay-min-height", "480"
-  ];
+  ]);
   if (process.env.DEVRELAY_CASCADE_WINDOW === "1") hostArgs.push("--devrelay-cascade-from", setupWindowStatePath);
   const hostStartedAt = new Date().toISOString();
   windowHost = spawn(electronPath, hostArgs, {

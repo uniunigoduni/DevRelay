@@ -2,6 +2,25 @@
 
 All notable changes to DevRelay are documented here.
 
+## 0.5.0 - 2026-10-11
+
+### Added
+
+- Added Linux and macOS desktop launchers, a shared Electron window host, platform-specific provider setup, and per-user Noto Sans Mono installation. Windows remains the supported release target; Linux and macOS remain development targets.
+- Added Claude's hosted OAuth callback support and authentication failure diagnostics.
+
+### Changed
+
+- Replaced the Windows WPF/WebView2 host with Electron while preserving DevRelay's window chrome, Start/Stop control, Settings, and taskbar identity.
+- Restartable tunnels now recover within a bounded retry budget without shutting down the MCP runtime. Temporary-URL tunnels continue to require an explicit restart.
+- GUI text remains selectable across state refreshes, and Settings closes after a successful save.
+
+### Fixed
+
+- Delimited application arguments when launching both Electron windows, preventing Windows from rejecting options that follow the GUI URL before application startup.
+- Added a regression test using the real Windows Electron executable, including Unicode and paths with spaces.
+- Corrected Windows test selection for Unix-only symlinks, executable scripts, and permission bits, and made font-path assertions use the host path syntax.
+
 ## 0.4.3 - 2026-09-28
 
 ### Fixed

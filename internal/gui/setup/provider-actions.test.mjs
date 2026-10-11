@@ -113,7 +113,7 @@ test("Tailscale lookup falls back to the macOS app CLI only on macOS", { skip: p
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 
-test("Cloudflare credentials copy into a private directory with restricted permissions", async () => {
+test("Cloudflare credentials copy into a private directory with restricted permissions", { skip: process.platform === "win32" }, async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), "devrelay-private-credential-"));
   const source = path.join(root, "source.json");
   const destination = path.join(root, "private", "tunnel.json");
@@ -126,7 +126,7 @@ test("Cloudflare credentials copy into a private directory with restricted permi
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 
-test("Cloudflare tunnel credentials recover from cloudflared without exposing token output", async () => {
+test("Cloudflare tunnel credentials recover from cloudflared without exposing token output", { skip: process.platform === "win32" }, async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), "devrelay-cloudflare-recovery-"));
   const tunnelId = "4328d25c-cdca-4e1a-8098-04bd7a2b888d";
   const executable = path.join(root, "fake-cloudflared");
@@ -141,7 +141,7 @@ test("Cloudflare tunnel credentials recover from cloudflared without exposing to
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 
-test("OpenAI tunnel-client extraction writes only a safe executable entry", async () => {
+test("OpenAI tunnel-client extraction writes only a safe executable entry", { skip: process.platform === "win32" }, async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), "devrelay-openai-zip-"));
   const archivePath = path.join(root, "client.zip");
   const destination = path.join(root, "tools", "tunnel-client");

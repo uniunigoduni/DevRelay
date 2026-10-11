@@ -38,7 +38,7 @@ test("external links use the desktop default handler and reject non-web protocol
   assert.equal(calls.length, 1);
 });
 
-test("Linux process recovery reads process identity from procfs", async () => {
+test("Linux process recovery reads process identity from procfs", { skip: process.platform === "win32" }, async () => {
   const procRoot = await mkdtemp(path.join(os.tmpdir(), "devrelay-procfs-"));
   try {
     const pid = 4242;
@@ -153,9 +153,9 @@ test("an existing node_modules is adopted until a lockfile change is recorded", 
 });
 
 test("Noto Sans Mono installs into each platform's per-user font folder", () => {
-  assert.equal(userFontDir("darwin", "/Users/dev"), "/Users/dev/Library/Fonts");
-  assert.equal(userFontDir("linux", "/home/dev", {}), "/home/dev/.local/share/fonts");
-  assert.equal(userFontDir("linux", "/home/dev", { XDG_DATA_HOME: "/data" }), "/data/fonts");
+  assert.equal(userFontDir("darwin", "/Users/dev"), path.join("/Users/dev", "Library", "Fonts"));
+  assert.equal(userFontDir("linux", "/home/dev", {}), path.join("/home/dev", ".local", "share", "fonts"));
+  assert.equal(userFontDir("linux", "/home/dev", { XDG_DATA_HOME: "/data" }), path.join("/data", "fonts"));
   for (const name of ["NotoSansMono[wdth,wght].ttf", "NotoSansMono-Regular.ttf", "Noto Sans Mono Bold.otf", "noto_sans_mono.ttc"]) {
     assert.equal(isNotoSansMonoFile(name), true, name);
   }
