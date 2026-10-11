@@ -5,7 +5,7 @@ import { readFile, cp, rm, mkdir, access, writeFile, chmod } from "node:fs/promi
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { randomUUID } from "node:crypto";
-import { electronSpawnEnvironment } from "../electron-environment.mjs";
+import { electronSpawnEnvironment, electronWindowArguments } from "../electron-environment.mjs";
 import { ensureNotoSansMono } from "../font-setup.mjs";
 import {
   connectionLabel,
@@ -520,8 +520,7 @@ const server = http.createServer(async (req, res) => {
 async function launchWindow() {
   await ensureNotoSansMono(stateDir).catch((error) => process.stderr.write(`Noto Sans Mono setup failed: ${error.message}\n`));
   const url = `http://127.0.0.1:${setupPort}/`;
-  const hostArgs = [
-    electronHostPath,
+  const hostArgs = electronWindowArguments(electronHostPath, [
     "--devrelay-url", url,
     "--devrelay-mode", "setup",
     "--devrelay-title", "DevRelay Setup",
@@ -529,7 +528,7 @@ async function launchWindow() {
     "--devrelay-user-data", path.join(stateDir, "electron-setup-profile"),
     "--devrelay-width", "760", "--devrelay-height", "620",
     "--devrelay-min-width", "560", "--devrelay-min-height", "480"
-  ];
+  ]);
   if (process.env.DEVRELAY_CASCADE_WINDOW === "1") hostArgs.push("--devrelay-cascade-from", mainWindowStatePath);
   windowHost = spawn(electronPath, hostArgs, {
     cwd: internalRoot, detached: process.platform !== "win32", env: electronSpawnEnvironment(), stdio: "ignore"
