@@ -143,14 +143,17 @@ async function readFormBody(request: IncomingMessage): Promise<URLSearchParams> 
 }
 
 function redirectUriAllowed(value: string): boolean {
-  // Hosted Claude clients share this exact callback; do not allow arbitrary Claude URLs.
-  if (value === "https://claude.ai/api/mcp/auth_callback") return true;
+  // Validate the callback scheme and structure, not a provider-specific hostname.
+  // Exact matching to each client's registered URI is still required at
+  // authorization and token exchange, along with PKCE and local consent.
+  if (!/^https?:\/\//i.test(value) || /[\u0000-\u0020\u007f\\#]/.test(value)) return false;
   try {
     const url = new URL(value);
-    if (url.protocol !== "https:") return false;
-    const host = url.hostname.toLowerCase();
-    return host === "chatgpt.com" || host.endsWith(".chatgpt.com") ||
-      host === "openai.com" || host.endsWith(".openai.com");
+    if (!url.hostname || url.username || url.password) return false;
+    if (url.protocol === "https:") return true;
+    // Native clients may use HTTP only on a loopback interface.
+    return url.protocol === "http:" &&
+      (url.hostname === "localhost" || url.hostname === "127.0.0.1" || url.hostname === "[::1]");
   } catch {
     return false;
   }
@@ -415,7 +418,7 @@ export class DevRelayOAuthServer {
       const body = await readJsonBody(request);
       const redirectUris = Array.isArray(body.redirect_uris) ? body.redirect_uris.filter((value): value is string => typeof value === "string") : [];
       if (!redirectUris.length || redirectUris.length > 10 || redirectUris.some((uri) => !redirectUriAllowed(uri))) {
-        oauthError(response, 400, "invalid_redirect_uri", "DevRelay accepts only HTTPS ChatGPT/OpenAI redirect URIs or the hosted Claude OAuth callback.");
+        oauthError(response, 400, "invalid_redirect_uri", "A redirect URI must use HTTPS or HTTP loopback, without credentials, fragments, or unescaped whitespace.");
         return;
       }
       if (body.token_endpoint_auth_method !== undefined && body.token_endpoint_auth_method !== "none") {
@@ -432,7 +435,7 @@ export class DevRelayOAuthServer {
       const client: OAuthClient = {
         clientId,
         redirectUris,
-        clientName: typeof body.client_name === "string" && body.client_name.trim() ? body.client_name.trim().slice(0, 120) : "ChatGPT",
+        clientName: typeof body.client_name === "string" && body.client_name.trim() ? body.client_name.trim().slice(0, 120) : "OAuth client",
         clientUri: typeof body.client_uri === "string" ? body.client_uri : undefined,
         createdAt: nowSeconds()
       };
@@ -484,7 +487,7 @@ export class DevRelayOAuthServer {
     if (url.searchParams.get("response_type") !== "code") {
       return this.authorizationError(response, client, redirectUri, state, "unsupported_response_type", "Only response_type=code is supported.");
     }
-    const resource = url.searchParams.get("resource");
+    const resource = url.searchParams.get("resource") ?? this.resource;
     if (resource !== this.resource) {
       return this.authorizationError(response, client, redirectUri, state, "invalid_target", "The resource parameter must identify this DevRelay MCP server.");
     }
@@ -505,7 +508,7 @@ export class DevRelayOAuthServer {
       client = {
         clientId,
         redirectUris: [redirectUri],
-        clientName: "ChatGPT (recovered)",
+        clientName: "OAuth client (recovered)",
         createdAt: nowSeconds()
       };
       this.clients.set(clientId, client);
@@ -570,7 +573,7 @@ h1{font-size:18px;margin:0 0 18px}p{font-size:13px;line-height:1.7;margin:10px 0
 </style></head><body><main class="card"><h1>DevRelay OAuth</h1><p><strong>${client}</strong> is requesting access to DevRelay.</p>
 <div class="client"><div>Redirect: <code>${host}</code></div><div>Scope: <code>${escapeHtml(request.scope)}</code></div></div>
 <p>Approve or deny this request in the visible DevRelay window on this computer.</p><p id="status" class="muted">Waiting for local approval...</p>
-<script>const id=${requestId};const s=document.getElementById('status');const delay=(ms)=>new Promise(r=>setTimeout(r,ms));async function poll(){for(;;){try{const r=await fetch('/oauth/authorize/status?id='+encodeURIComponent(id)+'&wait=25000',{cache:'no-store'});const v=await r.json();if(v.redirect){s.textContent=v.status==='approved'?'Approved. Returning to ChatGPT...':'Authorization denied. Returning to ChatGPT...';location.replace(v.redirect);return;}if(v.status==='expired'){s.textContent='This request expired. Start the connection again.';return;}}catch{s.textContent='Connection interrupted. Retrying...';await delay(1000);}}}poll();</script>
+<script>const id=${requestId};const s=document.getElementById('status');const delay=(ms)=>new Promise(r=>setTimeout(r,ms));async function poll(){for(;;){try{const r=await fetch('/oauth/authorize/status?id='+encodeURIComponent(id)+'&wait=25000',{cache:'no-store'});const v=await r.json();if(v.redirect){s.textContent=v.status==='approved'?'Approved. Returning to the client...':'Authorization denied. Returning to the client...';location.replace(v.redirect);return;}if(v.status==='expired'){s.textContent='This request expired. Start the connection again.';return;}}catch{s.textContent='Connection interrupted. Retrying...';await delay(1000);}}}poll();</script>
 </main></body></html>`;
   }
   private async handleAuthorizeStatus(response: ServerResponse, url: URL): Promise<void> {
@@ -667,7 +670,8 @@ h1{font-size:18px;margin:0 0 18px}p{font-size:13px;line-height:1.7;margin:10px 0
     if (form.get("redirect_uri") !== record.redirectUri) {
       return oauthError(response, 400, "invalid_grant", "redirect_uri does not match the authorization request.");
     }
-    if (form.get("resource") !== record.resource || record.resource !== this.resource) {
+    const resource = form.get("resource") ?? record.resource;
+    if (resource !== record.resource || record.resource !== this.resource) {
       return oauthError(response, 400, "invalid_target", "resource does not match the protected resource.");
     }
     const verifier = form.get("code_verifier") ?? "";
