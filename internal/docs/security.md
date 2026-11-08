@@ -20,9 +20,11 @@ When an existing installation is reconfigured, DevRelay backs up local OpenAI/Cl
 
 Tailscale Funnel and both Cloudflare HTTPS variants use DevRelay OAuth 2.1 Authorization Code + PKCE with DCR. The runtime worker sets the OAuth issuer/resource only after the selected provider's public URL is known. `/mcp` rejects missing or invalid Bearer tokens.
 
+An omitted OAuth resource indicator defaults to this instance's own MCP resource, while explicitly mismatched resource identifiers remain invalid.
+
 OAuth consent is deliberately local. A public authorization request remains pending until the visible normal DevRelay GUI approves it using a per-runtime control secret that is never exposed through the public endpoint.
 
-If a machine migration loses only the DCR client file, an authorization request can reconstruct a DevRelay-issued client ID only when the ID has DevRelay's generated format, its redirect is an allowed HTTPS ChatGPT/OpenAI URI, and the request passes resource and PKCE validation. The normal local consent step still applies. This does not restore missing refresh-token records; the client must complete authorization again to receive new tokens.
+If a machine migration loses only the DCR client file, an authorization request can reconstruct a DevRelay-issued client ID only when the ID has DevRelay's generated format, its redirect URI passes the same scheme, syntax, and loopback restrictions as a new DCR registration, and the request passes resource and PKCE validation. The normal local consent step still applies. This does not restore missing refresh-token records; the client must complete authorization again to receive new tokens.
 
 ## OpenAI Secure Tunnel credentials
 

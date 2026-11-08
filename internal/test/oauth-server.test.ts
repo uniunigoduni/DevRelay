@@ -51,21 +51,48 @@ test("OAuth protected resource metadata supports the MCP resource path", async (
   });
 });
 
-test("Claude registration rejects callbacks outside the exact hosted callback", async () => {
+test("DCR accepts arbitrary HTTPS callback domains and HTTP loopback clients", async () => {
+  await withOAuthServer(async (base) => {
+    for (const redirectUri of [
+      REDIRECT,
+      "https://claude.ai/api/mcp/auth_callback",
+      "https://agent.meta.com/api/hatch/oauth/callback",
+      "https://other-client.example/oauth/callback?source=mcp",
+      "http://localhost:3118/callback",
+      "http://127.0.0.1:3118/callback",
+      "http://[::1]:3118/callback"
+    ]) {
+      const response = await fetch(base + "/oauth/register", {
+        method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ redirect_uris: [redirectUri], token_endpoint_auth_method: "none" })
+      });
+      assert.equal(response.status, 201, redirectUri);
+      const registration = await response.json() as { client_id: string; redirect_uris: string[] };
+      assert.ok(registration.client_id.startsWith("drc_"));
+      assert.deepEqual(registration.redirect_uris, [redirectUri]);
+    }
+  });
+});
+
+test("DCR rejects malformed and unsafe redirect URIs independent of hostname", async () => {
   await withOAuthServer(async (base, oauth) => {
     for (const redirectUri of [
       "http://claude.ai/api/mcp/auth_callback",
-      "https://claude.ai/other",
-      "https://claude.ai/api/mcp/auth_callback?next=https://attacker.example",
-      "https://claude.ai/api/mcp/auth_callback#fragment",
-      "https://claude.ai:8443/api/mcp/auth_callback",
-      "https://attacker.claude.ai/api/mcp/auth_callback",
-      "https://claude.ai.attacker.example/api/mcp/auth_callback",
-      "https://claude.ai@attacker.example/api/mcp/auth_callback",
-      "https://attacker.example/api/mcp/auth_callback",
-      "http://localhost:3118/callback"
+      "http://attacker.example/callback",
+      "http://192.168.1.99/callback",
+      "https://user@client.example/callback",
+      "https://user:pass@client.example/callback",
+      "https://client.example/callback#fragment",
+      "https://client.example/callback#",
+      "https://client.example/callback\n",
+      "https://client.example\\@attacker.example/callback",
+      "https:client.example/callback",
+      "javascript:alert(1)",
+      "file:///tmp/callback",
+      "https://",
+      "https://client.example:bad/callback"
     ]) {
-      const response = await fetch(`${base}/oauth/register`, {
+      const response = await fetch(base + "/oauth/register", {
         method: "POST", headers: { "content-type": "application/json" },
         body: JSON.stringify({ redirect_uris: [redirectUri], token_endpoint_auth_method: "none" })
       });
@@ -73,6 +100,44 @@ test("Claude registration rejects callbacks outside the exact hosted callback", 
       assert.equal((await response.json() as { error: string }).error, "invalid_redirect_uri");
     }
     assert.equal(oauth.listPending().length, 0);
+  });
+});
+
+test("DCR registration does not allow a different HTTPS callback at authorization", async () => {
+  await withOAuthServer(async (base) => {
+    const registered = await fetch(base + "/oauth/register", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ redirect_uris: ["https://agent.meta.com/api/hatch/oauth/callback"] })
+    });
+    assert.equal(registered.status, 201);
+    const { client_id } = await registered.json() as { client_id: string };
+    const authorize = new URL(base + "/oauth/authorize");
+    authorize.searchParams.set("client_id", client_id);
+    authorize.searchParams.set("redirect_uri", "https://attacker.example/callback");
+    const denied = await fetch(authorize);
+    assert.equal(denied.status, 400);
+    assert.equal((await denied.json() as { error: string }).error, "invalid_request");
+  });
+});
+
+test("OAuth rejects a resource indicator targeting another server", async () => {
+  await withOAuthServer(async (base) => {
+    const response = await fetch(base + "/oauth/register", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ redirect_uris: ["https://agent.meta.com/api/hatch/oauth/callback"] })
+    });
+    assert.equal(response.status, 201);
+    const { client_id } = await response.json() as { client_id: string };
+    const authorize = new URL(base + "/oauth/authorize");
+    authorize.searchParams.set("client_id", client_id);
+    authorize.searchParams.set("redirect_uri", "https://agent.meta.com/api/hatch/oauth/callback");
+    authorize.searchParams.set("response_type", "code");
+    authorize.searchParams.set("resource", "https://another-server.example/mcp");
+    const denied = await fetch(authorize, { redirect: "manual" });
+    assert.equal(denied.status, 302);
+    const redirect = new URL(denied.headers.get("location") ?? "");
+    assert.equal(redirect.hostname, "agent.meta.com");
+    assert.equal(redirect.searchParams.get("error"), "invalid_target");
   });
 });
 
@@ -102,7 +167,7 @@ test("a lost DevRelay DCR registration is restored after validating authorizatio
 
     const response = await fetch(authorize);
     assert.equal(response.status, 200);
-    assert.match(await response.text(), /ChatGPT \(recovered\)/);
+    assert.match(await response.text(), /OAuth client \(recovered\)/);
 
     const registrations = JSON.parse(await readFile(path.join(stateDir, "oauth", "clients.json"), "utf8")) as Array<{
       clientId: string; redirectUris: string[]; clientName: string; createdAt: number;
@@ -110,12 +175,12 @@ test("a lost DevRelay DCR registration is restored after validating authorizatio
     assert.equal(registrations.length, 1);
     assert.equal(registrations[0]?.clientId, clientId);
     assert.deepEqual(registrations[0]?.redirectUris, [REDIRECT]);
-    assert.equal(registrations[0]?.clientName, "ChatGPT (recovered)");
+    assert.equal(registrations[0]?.clientName, "OAuth client (recovered)");
     assert.equal(typeof registrations[0]?.createdAt, "number");
 
     const hostileRedirect = new URL(authorize);
     hostileRedirect.searchParams.set("client_id", `drc_${"b".repeat(32)}`);
-    hostileRedirect.searchParams.set("redirect_uri", "https://attacker.example/callback");
+    hostileRedirect.searchParams.set("redirect_uri", "http://attacker.example/callback");
     const rejectedRedirect = await fetch(hostileRedirect);
     assert.equal(rejectedRedirect.status, 400);
     assert.equal((await rejectedRedirect.json() as { error: string }).error, "unauthorized_client");
@@ -134,7 +199,10 @@ test("a lost DevRelay DCR registration is restored after validating authorizatio
 
 for (const [clientName, redirectUri] of [
   ["ChatGPT", REDIRECT],
-  ["Claude", "https://claude.ai/api/mcp/auth_callback"]
+  ["Claude", "https://claude.ai/api/mcp/auth_callback"],
+  ["Muse", "https://agent.meta.com/api/hatch/oauth/callback"],
+  ["Other HTTPS client", "https://other-client.example/oauth/callback?source=mcp"],
+  ["Native loopback client", "http://localhost:3118/callback"]
 ] as const) {
 test(`${clientName} OAuth DCR + PKCE + refresh flow`, async () => {
   await withOAuthServer(async (base, oauth) => {
@@ -163,7 +231,7 @@ test(`${clientName} OAuth DCR + PKCE + refresh flow`, async () => {
     authorize.searchParams.set("redirect_uri", redirectUri);
     authorize.searchParams.set("scope", "devrelay offline_access");
     authorize.searchParams.set("state", "state-123");
-    authorize.searchParams.set("resource", RESOURCE);
+    if (clientName !== "Muse") authorize.searchParams.set("resource", RESOURCE);
     authorize.searchParams.set("code_challenge", challenge(verifier));
     authorize.searchParams.set("code_challenge_method", "S256");
     const authorizeResponse = await fetch(authorize);
@@ -206,6 +274,7 @@ test(`${clientName} OAuth DCR + PKCE + refresh flow`, async () => {
       code_verifier: verifier,
       resource: RESOURCE
     });
+    if (clientName === "Muse") tokenForm.delete("resource");
     const tokenResponse = await fetch(`${base}/oauth/token`, {
       method: "POST",
       headers: { "content-type": "application/x-www-form-urlencoded" },
