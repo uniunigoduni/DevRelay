@@ -160,8 +160,8 @@ function renderHttps() {
   content.innerHTML = `
     <h2 class="section-title">HTTPS provider</h2>
     <div class="choice-grid">
-      ${choiceCard({ id: "tailscale", title: "Tailscale Funnel", badge: "RECOMMENDED", badgeClass: "recommended", selected: selected === "tailscale", copy: "No custom domain required. Uses a stable *.ts.net hostname." })}
-      ${choiceCard({ id: "cloudflare", title: "Cloudflare", selected: selected?.startsWith("cloudflare"), copy: "Use your own Cloudflare-managed domain, or a temporary *.trycloudflare.com URL." })}
+      ${choiceCard({ id: "tailscale", title: "Tailscale Funnel", selected: selected === "tailscale", copy: "No custom domain required. Uses a stable *.ts.net hostname." })}
+      ${choiceCard({ id: "cloudflare", title: "Cloudflare", badge: "RECOMMENDED", badgeClass: "recommended", selected: selected?.startsWith("cloudflare"), copy: "Use your own Cloudflare-managed domain, or a temporary *.trycloudflare.com URL." })}
     </div>`;
   bindChoices(async (choice) => {
     if (choice === "tailscale") { await selectChoice("tailscale"); setPage("tailscale"); }

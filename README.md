@@ -175,8 +175,8 @@ An update is applied only when the checkout uses the official DevRelay `origin`,
 A fresh install opens a separate light-theme **DevRelay Setup** window before the main GUI. Connection setup is chosen there rather than through a `Mode` field in the main window:
 
 - **OpenAI Secure Tunnel** - preferred architecture, currently marked Experimental while upstream ChatGPT/tunnel-client issues #71, #57, and #41 remain relevant. The wizard shows their exact titles and refreshes OPEN/CLOSED state when GitHub is reachable.
-- **HTTPS / Tailscale Funnel** - recommended HTTPS provider. It does not require a custom domain; the wizard can install the official Windows Tailscale client, use normal browser sign-in, and prepare a stable `*.ts.net` endpoint.
-- **HTTPS / Cloudflare Named Tunnel** - stable hostname for users with a Cloudflare-managed domain. The wizard uses the official `cloudflared` login/create/DNS CLI flow.
+- **HTTPS / Tailscale Funnel** - It does not require a custom domain; the wizard can install the official Windows Tailscale client, use normal browser sign-in, and prepare a stable `*.ts.net` endpoint.
+- **HTTPS / Cloudflare Named Tunnel** - recommended HTTPS provider. Stable hostname for users with a Cloudflare-managed domain. The wizard uses the official `cloudflared` login/create/DNS CLI flow.
 - **HTTPS / Cloudflare Quick Tunnel** - no account or domain required, but the `trycloudflare.com` URL is temporary and can change after restart.
 
 The wizard also shows the ChatGPT registration steps. Secure Tunnel uses a Tunnel connection with no MCP authentication; HTTPS endpoints use DevRelay OAuth and require the local DevRelay window to approve the OAuth request. Provider-specific live interoperability should be validated in the target account/workspace because those external services can change independently of DevRelay.

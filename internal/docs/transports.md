@@ -42,13 +42,13 @@ After a machine migration, DevRelay can reconstruct a missing DCR client registr
 
 #### Tailscale Funnel
 
-Tailscale Funnel is the recommended HTTPS provider for users without a custom domain. Windows setup can run the official Tailscale installer when needed. Linux users install the official package for their distribution before setup, and macOS users install the Tailscale app; every platform uses the normal Tailscale browser sign-in flow. The prepared endpoint uses the machine's stable tailnet DNS name under `*.ts.net`.
+Tailscale Funnel is an HTTPS provider that does not require a custom domain. Windows setup can run the official Tailscale installer when needed. Linux users install the official package for their distribution before setup, and macOS users install the Tailscale app; every platform uses the normal Tailscale browser sign-in flow. The prepared endpoint uses the machine's stable tailnet DNS name under `*.ts.net`.
 
 At runtime DevRelay supervises the Funnel process with the local HTTP listener. Provider-specific account/policy requirements remain Tailscale-controlled, so live interoperability should be validated with the target tailnet.
 
 #### Cloudflare Named Tunnel
 
-Named Tunnel provides a stable hostname but requires a Cloudflare account and a domain already managed by Cloudflare. Setup uses the official `cloudflared` CLI browser login, tunnel creation, and DNS routing flow. The generated local config pins the origin Host to localhost so DevRelay's Host validation remains effective.
+Named Tunnel is the recommended HTTPS provider. It provides a stable hostname but requires a Cloudflare account and a domain already managed by Cloudflare. Setup uses the official `cloudflared` CLI browser login, tunnel creation, and DNS routing flow. The generated local config pins the origin Host to localhost so DevRelay's Host validation remains effective.
 
 #### Cloudflare Quick Tunnel
 

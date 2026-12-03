@@ -51,8 +51,8 @@ The top-level choices are:
 
 HTTPS offers:
 
-- **Tailscale Funnel** - recommended HTTPS provider. No custom domain is required. Windows can launch the official installer with UAC. Linux users install the official package for their distribution first, and macOS users install the Tailscale app; sign-in remains the normal Tailscale browser flow on every platform. On macOS, DevRelay also finds the CLI bundled inside `/Applications/Tailscale.app` when `tailscale` is not on `PATH`.
-- **Cloudflare Named Tunnel** - stable public hostname. Requires a Cloudflare account and a domain already managed by Cloudflare. The wizard uses `cloudflared tunnel login`, tunnel creation, and DNS routing rather than automating the Cloudflare Dashboard.
+- **Tailscale Funnel** - No custom domain is required. Windows can launch the official installer with UAC. Linux users install the official package for their distribution first, and macOS users install the Tailscale app; sign-in remains the normal Tailscale browser flow on every platform. On macOS, DevRelay also finds the CLI bundled inside `/Applications/Tailscale.app` when `tailscale` is not on `PATH`.
+- **Cloudflare Named Tunnel** - recommended HTTPS provider. Stable public hostname. Requires a Cloudflare account and a domain already managed by Cloudflare. The wizard uses `cloudflared tunnel login`, tunnel creation, and DNS routing rather than automating the Cloudflare Dashboard.
 - **Cloudflare Quick Tunnel** - no account/domain required. It is temporary: a new `trycloudflare.com` URL can be assigned after restart.
 
 Provider operations happen only after the user presses the corresponding setup button. Merely opening the wizard does not sign in, install software, create a tunnel, or modify provider-side resources.
