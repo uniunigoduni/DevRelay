@@ -2,6 +2,17 @@
 
 All notable changes to DevRelay are documented here.
 
+## 0.5.1 - 2026-12-04
+
+### Changed
+
+- The setup wizard now marks Cloudflare as the recommended HTTPS provider instead of Tailscale Funnel.
+
+### Fixed
+
+- Cloudflare setup no longer fails with a certificate hostname error when the zone has a wildcard DNS record. The public OAuth readiness check asks the zone's Cloudflare nameservers directly and connects to the address they return, so an answer cached by this PC (such as the wildcard target, for up to its TTL) can no longer be used. A certificate mismatch is reported as DNS pointing at a different server, with the address, certificate names, and wildcard answer. When the nameservers cannot be queried directly, the check falls back to the system resolver and waits up to 6 minutes. Tailscale Funnel readiness is unchanged.
+- OAuth client registration accepts any absolute HTTPS callback URI regardless of the client's provider (HTTP callbacks stay limited to loopback hosts), and an omitted `resource` parameter defaults to this instance's MCP resource. Explicitly mismatched resources are still rejected.
+
 ## 0.5.0 - 2026-10-11
 
 ### Added

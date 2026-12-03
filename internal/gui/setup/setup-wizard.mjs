@@ -170,7 +170,7 @@ async function startMainGuiForRegistration() {
     throw new Error("DevRelay is running, but no public HTTPS endpoint was reported.");
   }
   busyMessage = "Waiting for the public OAuth endpoint to become reachable...";
-  await waitForPublicOAuthReady(mainState.publicUrl);
+  await waitForPublicOAuthReady(mainState.publicUrl, { provider: mainState.connection?.provider });
   return await readMainGuiState() || mainState;
 }
 
