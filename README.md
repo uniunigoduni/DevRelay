@@ -90,6 +90,8 @@ The normal remote-access pattern is to keep DevRelay bound to loopback and place
 
 There are intentionally no Git, filesystem, Docker, package-manager, or search-specific tools. Use their CLIs through `exec` or `process_start`. The goal is the smallest practical set of generic primitives, not a domain-specific tool for every convenient operation. Each result identifies the local DevRelay device; `process_list` returns that device plus its locally retained processes.
 
+Guidance that applies to one machine or site only — for example, where projects live or which jobs must not run through `exec` — goes in [local instructions](internal/docs/tools.md#local-instructions) under `internal/.devrelay/`, not in the source.
+
 ## Multiple devices
 
 DevRelay does not federate or route between devices. Run one DevRelay per machine and register each public MCP endpoint as a separate ChatGPT plugin/connector. Give each machine a clear device name such as `windows-ryzen9-3900x` or `linux-rpi5`; the name is returned in tool results so the caller can confirm which registered endpoint answered. There is no peer API, cluster key, peer discovery, or cross-device process routing.

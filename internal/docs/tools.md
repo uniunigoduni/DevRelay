@@ -54,6 +54,21 @@ Returns compact identification/status records for sessions retained by the local
 
 A byte stream does not contain enough information to reliably infer arbitrary encodings. DevRelay therefore does not guess UTF-8 versus a legacy code page from content. If a command intentionally combines independently encoded producers into one pipe and cannot be normalized by the Windows shell wrapper, use `process_start(terminal: true)` so ConPTY provides a UTF-8 terminal stream.
 
+## Local instructions
+
+The built-in tool descriptions are the same on every installation. To tell MCP clients something that is true only for one machine or site — which shell to prefer, where projects live, that long jobs belong in a local job runner — add text files to the state directory instead of editing the source:
+
+| File under `internal/.devrelay/instructions/` | Effect |
+| --- | --- |
+| `server.md` | Sent as the MCP server instructions. DevRelay has none of its own, so clients receive exactly this text. |
+| `tools/<tool>.md` | Appended to the built-in description of that tool as a separate paragraph. `<tool>` is the exact tool name, for example `tools/process_start.md`. |
+
+Local text is only ever added; it cannot replace or remove built-in text. It is sent as written, apart from trimming surrounding whitespace and normalizing line endings. MCP clients may ignore server instructions, so guidance that must be seen when a tool is chosen belongs in that tool's file.
+
+The files are read once when the MCP server starts, so restart DevRelay after editing them. Startup reports what was loaded in the server log, for example `local instructions loaded for: server, exec`. Each file must be UTF-8 and at most 16 KiB. A file that is larger, is not valid UTF-8, or is named after a tool that does not exist is skipped with a warning in the same log, and DevRelay starts without it. Missing and empty files are ignored.
+
+The location follows the state directory: `$DEVRELAY_STATE_DIR/instructions/` when that variable is set, as the launchers do, and `.devrelay/instructions/` under the working directory otherwise. The state directory is ignored by Git, so local instructions survive updates and leave the checkout clean. [Security](security.md#local-instructions) describes who can read and change this text.
+
 ## Examples
 
 For a one-shot Git operation, use `exec` with `command: "git status --short"` and the repository as `cwd`.

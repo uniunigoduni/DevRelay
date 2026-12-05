@@ -47,6 +47,8 @@ devrelay --http
 
 `process_write` はstdin/PTY入力とPTYサイズ変更、`process_stop` はセッション停止、`process_list` はDevRelayが保持中のセッション一覧です。通常のMCP結果は重複メタデータを省いたcompact JSONで返し、必要な場合は `detail: "full"` で詳細情報を取得できます。`exec.images` と `process_read.images` を使うと、CLIが生成・参照したPNG/JPEG/WebP/GIFをMCP画像として返せます。
 
+その設置先だけの案内（プロジェクトの置き場所や、`exec` で実行すべきでない処理など）をMCPクライアントへ伝えるときは、ソースを書き換えずに `internal/.devrelay/instructions/server.md`（MCPサーバーの案内文）や `internal/.devrelay/instructions/tools/<ツール名>.md`（各ツールの説明文の後ろへの追記）を置きます。組み込みの説明文は置き換わりません。詳細は [Tool reference](tools.md#local-instructions) を参照してください。
+
 ## 設計上の非目標
 
 MCPコアにはDB、Git専用API、ファイル専用API、Docker専用API、一般的なGUI自動操作API、組み込みトンネル、LLM/エージェント機能を含めません。PTY/ConPTYと画像返却は、CLIだけでは不足する部分を現在の汎用ツールのオプションとして最小限補完します。WindowsのランチャーGUIはコアとは分離した、人間向けのローカル制御・観測UIです。

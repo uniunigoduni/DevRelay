@@ -2,6 +2,12 @@
 
 All notable changes to DevRelay are documented here.
 
+## Unreleased
+
+### Added
+
+- Local instructions: text files under `internal/.devrelay/instructions/` are added to what MCP clients are told. `server.md` becomes the MCP server instructions, and `tools/<tool>.md` is appended to that tool's built-in description. Guidance that is specific to one machine or site no longer requires editing the source, and it survives updates because the state directory is ignored by Git. Without these files the MCP surface is unchanged.
+
 ## 0.5.1 - 2026-12-04
 
 ### Changed

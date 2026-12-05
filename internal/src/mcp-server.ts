@@ -5,6 +5,7 @@ import { loadImageContents } from "./image-content.js";
 import type { CommandSpec } from "./types.js";
 import type { DeviceIdentity } from "./device-identity.js";
 import type { McpDiagnostics } from "./diagnostics.js";
+import { appendLocalText, type LocalInstructions, type ToolName } from "./local-instructions.js";
 import { VERSION } from "./version.js";
 
 const shellSchema = z.enum(["auto", "cmd", "powershell", "pwsh", "direct"]);
@@ -132,16 +133,19 @@ export function compactProcessListItem(process: ReturnType<ProcessManager["list"
 export interface DevRelayServerOptions {
   diagnostics?: McpDiagnostics;
   requestId?: string;
+  // Operator-provided text from the state directory. It is only ever added to the built-in text.
+  localInstructions?: LocalInstructions;
 }
 
 export function createDevRelayServer(manager: ProcessManager, identity: DeviceIdentity, options: DevRelayServerOptions = {}): McpServer {
-  const { diagnostics, requestId } = options;
-  const server = new McpServer({ name: "devrelay", version: VERSION });
+  const { diagnostics, requestId, localInstructions } = options;
+  const server = new McpServer({ name: "devrelay", version: VERSION }, { instructions: localInstructions?.server });
+  const withLocalText = (tool: ToolName, builtIn: string): string => appendLocalText(builtIn, localInstructions?.tools[tool]);
 
   server.registerTool(
     "exec",
     {
-      description: "Run a command to completion and return stdout/stderr metadata, with optional MCP image attachments.",
+      description: withLocalText("exec", "Run a command to completion and return stdout/stderr metadata, with optional MCP image attachments."),
       _meta: oauthToolMeta,
       inputSchema: commandSchema.extend({
         stdin: z.string().optional().describe("Optional stdin content. stdin is closed after this content is sent."),
@@ -166,7 +170,7 @@ export function createDevRelayServer(manager: ProcessManager, identity: DeviceId
   server.registerTool(
     "process_start",
     {
-      description: "Start a long-running managed process. Set terminal=true for a PTY/ConPTY session; multiple sessions may coexist.",
+      description: withLocalText("process_start", "Start a long-running managed process. Set terminal=true for a PTY/ConPTY session; multiple sessions may coexist."),
       _meta: oauthToolMeta,
       inputSchema: commandSchema.extend({
         maxBufferChars: z.number().int().min(16_384).max(8_000_000).optional().describe("Rolling output buffer size. Default 1048576 characters."),
@@ -185,7 +189,7 @@ export function createDevRelayServer(manager: ProcessManager, identity: DeviceId
   server.registerTool(
     "process_read",
     {
-      description: "Read retained process/terminal output incrementally and optionally attach image files. Reuse nextCursor for only new output.",
+      description: withLocalText("process_read", "Read retained process/terminal output incrementally and optionally attach image files. Reuse nextCursor for only new output."),
       _meta: oauthToolMeta,
       inputSchema: z.object({
         processId: z.string().min(1),
@@ -209,7 +213,7 @@ export function createDevRelayServer(manager: ProcessManager, identity: DeviceId
   server.registerTool(
     "process_write",
     {
-      description: "Write data to a managed pipe or PTY session. PTY sessions can also be resized with columns and rows.",
+      description: withLocalText("process_write", "Write data to a managed pipe or PTY session. PTY sessions can also be resized with columns and rows."),
       _meta: oauthToolMeta,
       inputSchema: z.object({
         processId: z.string().min(1),
@@ -231,7 +235,7 @@ export function createDevRelayServer(manager: ProcessManager, identity: DeviceId
   server.registerTool(
     "process_stop",
     {
-      description: "Stop a managed process tree and remove it from the registry.",
+      description: withLocalText("process_stop", "Stop a managed process tree and remove it from the registry."),
       _meta: oauthToolMeta,
       inputSchema: z.object({
         processId: z.string().min(1),
@@ -248,7 +252,7 @@ export function createDevRelayServer(manager: ProcessManager, identity: DeviceId
   server.registerTool(
     "process_list",
     {
-      description: "List managed processes. Running processes are shown by default; completed retained processes can be included on demand.",
+      description: withLocalText("process_list", "List managed processes. Running processes are shown by default; completed retained processes can be included on demand."),
       _meta: oauthToolMeta,
       inputSchema: z.object({
         includeCompleted: z.boolean().optional().default(true).describe("Include completed processes that are still retained for reading. Set false for running processes only."),
