@@ -20,6 +20,19 @@ DevRelay is intentionally small. Reuse existing CLIs and compose the existing MC
 - Add regression tests for process, transport, encoding, updater, or security-sensitive behavior changes.
 - Before finishing a code change, run `npm run check` and `npm test` from `internal/`.
 
+## Keep changes generic
+
+DevRelay is used by people and teams who share nothing but this code, and every installation runs the same source. A change belongs in this repository only if any installation could use it. Do not hard-code text, names, hosts, paths, schedules, or workflows that are true for only one person, team, or machine.
+
+When one site needs something the generic behavior does not offer, do not patch the source for that site, whether as a commit or as an uncommitted edit in a deployed checkout. Turn the need into a general extension point, and keep the site-specific content in ignored local state such as `internal/.devrelay/`.
+
+Example: an operator wants MCP clients to be told, "On this machine, long jobs go to our in-house job runner, not to `exec`."
+
+- Wrong: write that sentence into the tool descriptions in `internal/src/mcp-server.ts`. Every other installation would then advertise a job runner it does not have, and the modified checkout would no longer accept automatic updates, which require a clean worktree.
+- Right: add a feature that appends locally provided text to the built-in descriptions, and put the sentence in that operator's local files. This is how [local instructions](internal/docs/tools.md#local-instructions) came to exist: the feature is generic, and the sentence stays on one machine.
+
+The same test applies to defaults, documentation, examples, and tests. A tracked file never names a particular organization, internal product, or host; use neutral placeholders there and keep the real values in local configuration.
+
 ## AI-assisted upstream contributions
 
 If an AI agent makes a generally useful improvement while working for a user, it may suggest contributing that improvement back to DevRelay. The agent must **ask the user for explicit permission before opening or submitting a pull request, creating an upstream issue, pushing to an upstream branch, or otherwise publishing the change to the DevRelay project**.
