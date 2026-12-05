@@ -7,6 +7,7 @@ import { createDevRelayServer } from "./mcp-server.js";
 import { DevRelayOAuthServer } from "./oauth-server.js";
 import { ProcessManager } from "./process-manager.js";
 import type { DeviceIdentity } from "./device-identity.js";
+import type { LocalInstructions } from "./local-instructions.js";
 import { VERSION } from "./version.js";
 
 export interface HttpServerHandle {
@@ -29,12 +30,12 @@ async function createOAuthFromEnvironment(): Promise<DevRelayOAuthServer | undef
   return await DevRelayOAuthServer.create({ issuer, resource, stateDir, controlSecret });
 }
 
-export async function serveHttp(manager: ProcessManager, identity: DeviceIdentity, host: string, port: number): Promise<HttpServerHandle> {
+export async function serveHttp(manager: ProcessManager, identity: DeviceIdentity, host: string, port: number, localInstructions?: LocalInstructions): Promise<HttpServerHandle> {
   const diagnostics = new McpDiagnostics(VERSION, () => manager.list().filter((process) => process.running).length);
   const handler = createMcpHandler((context) => {
     const requestId = context.requestInfo?.headers.get("x-devrelay-request-id") ?? `r_${randomUUID()}`;
     diagnostics.routeRequest(requestId, context.era);
-    return createDevRelayServer(manager, identity, { diagnostics, requestId });
+    return createDevRelayServer(manager, identity, { diagnostics, requestId, localInstructions });
   }, {
     onerror: (error) => diagnostics.reportError("mcp", error)
   });

@@ -46,6 +46,10 @@ Run DevRelay as the account whose development files and tools it should access. 
 
 `shell: "auto"`, `cmd`, `powershell`, and `pwsh` intentionally allow shell syntax. `shell: "direct"` bypasses shell parsing and is preferable when the executable and arguments are already structured.
 
+## Local instructions
+
+Text files under `.devrelay/instructions/` are sent to every connected MCP client as server instructions or as part of the tool descriptions; see the [tool reference](tools.md#local-instructions). They carry no authority inside DevRelay itself, but a client may act on them, so write access to the state directory is also the ability to steer connected clients. Do not put secrets in these files: any client that can list the tools can read them.
+
 ## PTY and image access
 
 PTY sessions run with the same OS identity and environment privileges as ordinary child processes. Image attachment paths are also read with that identity; they are not restricted to the project directory. This does not grant a caller more authority than arbitrary command execution already provides, but it makes local image bytes directly returnable through MCP.

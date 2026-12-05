@@ -5,6 +5,7 @@ import { serveHttp, type HttpServerHandle } from "./http-server.js";
 import { createDevRelayServer } from "./mcp-server.js";
 import { ProcessManager } from "./process-manager.js";
 import { loadDeviceIdentity } from "./device-identity.js";
+import { loadLocalInstructions, localInstructionTargets } from "./local-instructions.js";
 import { VERSION } from "./version.js";
 
 type Transport = "stdio" | "http";
@@ -72,6 +73,8 @@ async function main(): Promise<void> {
   const stateDir = process.env.DEVRELAY_STATE_DIR?.trim() || path.resolve(process.cwd(), ".devrelay");
   const manager = new ProcessManager();
   const identity = await loadDeviceIdentity(stateDir);
+  const localInstructions = await loadLocalInstructions(stateDir);
+  const localTargets = localInstructionTargets(localInstructions);
   let httpHandle: HttpServerHandle | undefined;
   let shuttingDown = false;
 
@@ -87,14 +90,15 @@ async function main(): Promise<void> {
   process.once("SIGINT", () => void shutdown("SIGINT"));
   process.once("SIGTERM", () => void shutdown("SIGTERM"));
 
+  console.error(`[DevRelay] device ${identity.name} (${identity.defaultName}) node=${identity.nodeId}`);
+  if (localTargets.length) console.error(`[DevRelay] local instructions loaded for: ${localTargets.join(", ")}`);
+
   if (options.transport === "http") {
-    console.error(`[DevRelay] device ${identity.name} (${identity.defaultName}) node=${identity.nodeId}`);
-    httpHandle = await serveHttp(manager, identity, options.host, options.port);
+    httpHandle = await serveHttp(manager, identity, options.host, options.port, localInstructions);
     return;
   }
 
-  console.error(`[DevRelay] device ${identity.name} (${identity.defaultName}) node=${identity.nodeId}`);
-  void serveStdio(() => createDevRelayServer(manager, identity));
+  void serveStdio(() => createDevRelayServer(manager, identity, { localInstructions }));
   console.error("[DevRelay] MCP serving over stdio");
 }
 
