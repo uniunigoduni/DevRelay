@@ -2,7 +2,7 @@
 
 All notable changes to DevRelay are documented here.
 
-## Unreleased
+## 0.5.2 - 2026-12-11
 
 ### Added
 
