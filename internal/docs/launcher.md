@@ -26,7 +26,7 @@ The bootstrap performs these steps in order:
 
 A cancelled first-run wizard leaves setup incomplete and the normal GUI does not auto-start.
 
-`DevRelay.sh` follows the same order on Linux and macOS without the release update: it takes the login shell's `PATH`, refuses a duplicate launch, runs `gui/prepare.mjs` (npm dependencies, build, and Electron's binary), and starts `gui/devrelay-gui.mjs`, which opens the setup wizard first when setup is incomplete. Its output goes to `.devrelay/launcher.log`, and failures appear as a dialog or desktop notification.
+`DevRelay.sh` follows the same order on Linux and macOS: it takes the login shell's `PATH`, refuses a duplicate launch, runs the release update in `gui/release-update.mjs`, runs `gui/prepare.mjs` (npm dependencies, build, and Electron's binary), and starts `gui/devrelay-gui.mjs`, which opens the setup wizard first when setup is incomplete. Its output goes to `.devrelay/launcher.log`, and failures appear as a dialog or desktop notification.
 
 ## Window chrome and font
 
@@ -36,9 +36,9 @@ Before a window opens, DevRelay installs Noto Sans Mono for the current user whe
 
 ## Release updates
 
-On Windows, the release updater checks only GitHub's latest published full Release. Ordinary branch pushes, standalone tags, drafts, and prereleases are not followed. Linux and macOS development checkouts currently use the source tree and do not have an automatic update path.
+The release updater checks only GitHub's latest published full Release: `scripts/Update-DevRelayFromRelease.ps1` on Windows and `gui/release-update.mjs` on Linux and macOS, with the same rules. Ordinary branch pushes, standalone tags, drafts, and prereleases are not followed.
 
-The checkout is modified only when `origin` is the official DevRelay repository, the worktree is clean, and the current commit can fast-forward to the release commit. Forks, dirty worktrees, source archives without `.git`, offline machines, and development checkouts ahead of a release are left untouched. `.devrelay` is outside Git and survives updates.
+The checkout is modified only when `origin` is the official DevRelay repository, the worktree is clean, and the current commit can fast-forward to the release commit. Forks, dirty worktrees, source archives without `.git`, offline machines, and development checkouts ahead of a release are left untouched. `.devrelay` is outside Git and survives updates. The result of each check is recorded in `.devrelay/update-state.json` and shown as an `[Update]` line in the GUI log.
 
 ## Connection Setup
 
@@ -129,5 +129,6 @@ The launcher is non-interactive. Missing connection credentials produce an error
 - `gui/posix-runtime.mjs`: Node runtime supervisor for Linux and macOS.
 - `scripts/DevRelay-Launcher.ps1`: Windows non-interactive runtime supervisor.
 - `scripts/Update-DevRelayFromRelease.ps1`: safe release-only updater.
+- `gui/release-update.mjs`: the same safe release-only updater for Linux and macOS, run by `DevRelay.sh`.
 
 Mutable state remains under `internal/.devrelay/` and is excluded from Git.

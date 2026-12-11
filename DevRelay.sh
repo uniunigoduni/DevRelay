@@ -1,5 +1,5 @@
 #!/bin/sh
-# Linux and macOS counterpart of DevRelay.exe: prepare the checkout, then start the desktop GUI.
+# Linux and macOS counterpart of DevRelay.exe: update and prepare the checkout, then start the desktop GUI.
 # DevRelay.app runs this script on macOS. `./DevRelay.sh --install-desktop-entry` adds a Linux menu entry.
 set -u
 root=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
@@ -56,6 +56,10 @@ trap 'rm -rf "$lock"' EXIT
 
 cd "$internal" || fail "DevRelay's internal folder is missing."
 printf '\n[%s] DevRelay launcher\n' "$(date)" >>"$log"
+# Follow the latest published GitHub Release in a clean official checkout, as DevRelay.exe does on Windows.
+# A failed check only skips the update; 3 means a DevRelay window already owns this checkout.
+node gui/release-update.mjs >>"$log" 2>&1
+[ $? -ne 3 ] || exit 0
 node gui/prepare.mjs >>"$log" 2>&1
 case $? in
   0) ;;

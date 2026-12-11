@@ -27,4 +27,4 @@ Examples of issues that should be reported privately include:
 
 ## Automatic updates
 
-The Windows GUI bootstrap checks only the latest published GitHub Release. It does not follow ordinary branch pushes or prereleases. Automatic application is limited to the official repository origin, a clean Git worktree, and a fast-forward from the current checkout to the release commit. If those conditions are not met, DevRelay starts without modifying the checkout.
+The Windows GUI bootstrap and the Linux and macOS launcher (`DevRelay.sh`) check only the latest published GitHub Release. They do not follow ordinary branch pushes or prereleases. Automatic application is limited to the official repository origin, a clean Git worktree, and a fast-forward from the current checkout to the release commit. If those conditions are not met, DevRelay starts without modifying the checkout.
