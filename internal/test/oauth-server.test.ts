@@ -57,10 +57,20 @@ test("DCR accepts arbitrary HTTPS callback domains and HTTP loopback clients", a
       REDIRECT,
       "https://claude.ai/api/mcp/auth_callback",
       "https://agent.meta.com/api/hatch/oauth/callback",
+      // Callbacks that MCP clients document or have been seen registering.
+      "https://muse.ai/api/hatch/oauth/callback",
+      "https://agent.meta.ai/api/hatch/oauth/callback",
+      "https://grok.com/connectors-oauth-exchange-code/",
+      "https://vscode.dev/redirect",
+      "https://vertexaisearch.cloud.google.com/oauth-redirect",
+      "https://teams.microsoft.com/api/platform/v1.0/oAuthRedirect",
+      "https://global.consent.azure-apim.net/redirect/sample-connector-0123456789abcdef",
+      "https://ap-northeast-1.quicksight.aws.amazon.com/sn/oauthcallback",
       "https://other-client.example/oauth/callback?source=mcp",
       "http://localhost:3118/callback",
       "http://127.0.0.1:3118/callback",
-      "http://[::1]:3118/callback"
+      "http://[::1]:3118/callback",
+      "http://127.0.0.1:33418/"
     ]) {
       const response = await fetch(base + "/oauth/register", {
         method: "POST", headers: { "content-type": "application/json" },
@@ -200,7 +210,9 @@ test("a lost DevRelay DCR registration is restored after validating authorizatio
 for (const [clientName, redirectUri] of [
   ["ChatGPT", REDIRECT],
   ["Claude", "https://claude.ai/api/mcp/auth_callback"],
-  ["Muse", "https://agent.meta.com/api/hatch/oauth/callback"],
+  ["Muse", "https://muse.ai/api/hatch/oauth/callback"],
+  ["Grok", "https://grok.com/connectors-oauth-exchange-code/"],
+  ["VS Code for the Web", "https://vscode.dev/redirect"],
   ["Other HTTPS client", "https://other-client.example/oauth/callback?source=mcp"],
   ["Native loopback client", "http://localhost:3118/callback"]
 ] as const) {
