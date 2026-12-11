@@ -59,7 +59,7 @@ MCPコアにはDB、Git専用API、ファイル専用API、Docker専用API、一
 - **macOS**: チェックアウト内の `DevRelay.app` をダブルクリックします。中身は `DevRelay.sh` を実行します。
 - **Linux**: `./DevRelay.sh` を実行します。`./DevRelay.sh --install-desktop-entry` でアプリメニューにDevRelayを追加できます。
 
-`DevRelay.sh` はログインシェルの `PATH` を使うので、Node.js・npm・各providerのCLIはターミナルと同じように見つかります。最初のウィンドウを開く前に必要ならnpm依存のインストールとビルドを行い、ログは `internal/.devrelay/launcher.log` に出します。起動ファイルはチェックアウトの中に置いたまま使ってください。macOSでは `DevRelay.app` を移動せず、Dockに追加するかエイリアスを作ります。ZIPでダウンロードしたチェックアウトはmacOSの隔離属性が付くので、Gitでcloneするか、隔離属性を外してから開いてください。
+`DevRelay.sh` はログインシェルの `PATH` を使うので、Node.js・npm・各providerのCLIはターミナルと同じように見つかります。Windowsと同じく、最初のウィンドウを開く前に最新のpublished GitHub Releaseを確認し、必要ならnpm依存のインストールとビルドを行います。ログは `internal/.devrelay/launcher.log` に出します。起動ファイルはチェックアウトの中に置いたまま使ってください。macOSでは `DevRelay.app` を移動せず、Dockに追加するかエイリアスを作ります。ZIPでダウンロードしたチェックアウトはmacOSの隔離属性が付くので、Gitでcloneするか、隔離属性を外してから開いてください。
 
 新規インストールでは通常GUIより先に、ライトテーマの別ウィンドウ **DevRelay Setup** が開きます。接続方式はこのWizardが管理し、メインGUIのSettingsには従来の `Mode` 選択はありません。
 

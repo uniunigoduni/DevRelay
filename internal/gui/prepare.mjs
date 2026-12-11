@@ -56,7 +56,7 @@ export async function ensureBuild({ log, run }) {
   await writeFile(statePath, `${JSON.stringify({ packageLockHash: lockHash, lastPreparedAt: new Date().toISOString() }, null, 2)}\n`, { encoding: "utf8", mode: 0o600 });
 }
 
-async function guiIsRunning() {
+export async function guiIsRunning() {
   for (const url of ["http://127.0.0.1:7318/api/state", "http://127.0.0.1:7319/api/progress"]) {
     try {
       if ((await fetch(url, { signal: AbortSignal.timeout(700) })).ok) return true;

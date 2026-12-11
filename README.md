@@ -162,7 +162,7 @@ The upstream implementation patterns and interoperability references used by Dev
 
 ## Automatic release updates
 
-On Windows, `DevRelay.exe` (or the `DevRelay.cmd` compatibility launcher) checks for the latest **published GitHub Release** before starting the GUI. Ordinary pushes to `main`, standalone tags, drafts, and prereleases are not an update channel.
+Before starting the GUI, the desktop launchers check for the latest **published GitHub Release**: `DevRelay.exe` (or the `DevRelay.cmd` compatibility launcher) on Windows, and `DevRelay.sh` (which `DevRelay.app` runs) on Linux and macOS. Ordinary pushes to `main`, standalone tags, drafts, and prereleases are not an update channel.
 
 An update is applied only when the checkout uses the official DevRelay `origin`, the Git worktree is clean, and the current commit can fast-forward to the release commit. Development checkouts that are ahead of a release, diverged checkouts, forks, dirty worktrees, offline machines, and non-Git source archives are left untouched and start normally. Machine-local `.devrelay` state is not part of Git and is preserved.
 
@@ -172,7 +172,7 @@ An update is applied only when the checkout uses the official DevRelay `origin`,
 - **macOS**: double-click `DevRelay.app` in the checkout. It runs `DevRelay.sh`.
 - **Linux**: run `./DevRelay.sh`. `./DevRelay.sh --install-desktop-entry` adds a DevRelay entry to the desktop application menu.
 
-`DevRelay.sh` uses the login shell's `PATH`, so Node.js, npm, and provider CLIs resolve as they do in a terminal. It installs npm dependencies and builds when needed before the first window opens, and logs to `internal/.devrelay/launcher.log`. Keep the launchers inside the checkout; on macOS, add `DevRelay.app` to the Dock or make an alias instead of moving it. A checkout downloaded as a ZIP is quarantined by macOS, so clone it with Git or remove the quarantine attribute before opening `DevRelay.app`.
+`DevRelay.sh` uses the login shell's `PATH`, so Node.js, npm, and provider CLIs resolve as they do in a terminal. Like the Windows launcher, it checks the latest published Release, then installs npm dependencies and builds when needed before the first window opens, and logs to `internal/.devrelay/launcher.log`. Keep the launchers inside the checkout; on macOS, add `DevRelay.app` to the Dock or make an alias instead of moving it. A checkout downloaded as a ZIP is quarantined by macOS, so clone it with Git or remove the quarantine attribute before opening `DevRelay.app`.
 
 A fresh install opens a separate light-theme **DevRelay Setup** window before the main GUI. Connection setup is chosen there rather than through a `Mode` field in the main window:
 
