@@ -22,12 +22,12 @@
     "postinstall": "node -e \"if(process.platform==='darwin'){const fs=require('node:fs');for(const a of ['arm64','x64']){const f='node_modules/node-pty/prebuilds/darwin-'+a+'/spawn-helper';if(fs.existsSync(f))fs.chmodSync(f,0o755)}}\""
   },
   "dependencies": {
-    "@modelcontextprotocol/node": "^2.0.0",
-    "@modelcontextprotocol/server": "^2.0.0",
+    "@modelcontextprotocol/node": "^2.1.2",
+    "@modelcontextprotocol/server": "^2.5.0",
     "electron": "^44.5.1",
     "iconv-lite": "^0.7.0",
     "node-pty": "^1.1.0",
-    "zod": "^4.6.5"
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@types/node": "^22.0.0",
