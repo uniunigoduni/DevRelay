@@ -34,13 +34,21 @@ A new dependency should provide a capability that would otherwise require substa
 
 ## Restarting the visible GUI
 
-When DevRelay changes itself while the Windows GUI is running, hand restart off to a detached helper instead of trying to stop the current MCP process tree in-place:
+When DevRelay changes itself while the GUI is running, hand restart off to a detached helper instead of trying to stop the current MCP process tree in-place.
+
+On Windows:
 
 ```powershell
 powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File .\scripts\Restart-DevRelayGui.ps1
 ```
 
-The script returns after scheduling the restart. It then closes the current GUI host outside the DevRelay process tree, waits for the controller to exit, and starts the normal no-argument GUI launcher again. Use `-DryRun` to validate discovery without restarting.
+On Linux:
+
+```bash
+./scripts/restart-devrelay-gui.sh
+```
+
+Both scripts return after scheduling the detached restart and support dry-run discovery (`-DryRun` on Windows, `--dry-run` on Linux). The Linux script uses `systemd-run --user` when available (falling back to `setsid`) so it survives systemd `KillMode=control-group` shutdowns, auto-detects a running systemd user service unit from `/proc/<pid>/cgroup` (or accepts `--service <unit>` / `--no-service`), and otherwise starts `DevRelay.sh`.
 
 ## Adding a tool
 
