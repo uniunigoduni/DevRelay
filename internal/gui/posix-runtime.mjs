@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { ensureBuild } from "./prepare.mjs";
-import { tailscalePath } from "./setup/provider-actions.mjs";
+import { resolveCloudflareNamedCredentialsPath, tailscalePath } from "./setup/provider-actions.mjs";
 import { isPermanentTunnelError, isRestartableTunnel, recoverTunnel } from "./tunnel-recovery.mjs";
 
 const guiDir = path.dirname(fileURLToPath(import.meta.url));
@@ -204,8 +204,8 @@ async function startQuickTunnel(executable) {
 }
 
 async function startNamedTunnel(executable, settings, attempt = 0) {
-  const credentialsPath = settings.credentialsPath;
-  if (!settings.tunnelId || !settings.tunnelName || !settings.hostname || !credentialsPath || !await exists(credentialsPath)) {
+  const credentialsPath = await resolveCloudflareNamedCredentialsPath(stateDir, settings);
+  if (!settings.tunnelId || !settings.tunnelName || !settings.hostname || !credentialsPath) {
     throw new Error("Cloudflare custom hostname settings are incomplete. Reopen Connection Setup.");
   }
   const runtimeDir = path.join(stateDir, "cloudflare-runtime");

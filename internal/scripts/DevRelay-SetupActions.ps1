@@ -286,7 +286,13 @@ ingress:
   - service: http_status:404
 "@
     [IO.File]::WriteAllText($configPath, $yaml, (New-Object Text.UTF8Encoding($false)))
-    $value = [ordered]@{ tunnelId = $tunnelId; tunnelName = $tunnelName; hostname = $hostname; configPath = $configPath; credentialsPath = $credentials }
+    $value = [ordered]@{
+      tunnelId = $tunnelId
+      tunnelName = $tunnelName
+      hostname = $hostname
+      configPath = "cloudflare/config.yml"
+      credentialsPath = "cloudflare/$tunnelId.json"
+    }
     Write-StateJson $CloudflareNamedPath $value
     Write-StateJson $LegacyNamedPath $value
     Write-JsonResult ([ordered]@{ ok = $true; publicUrl = "https://$hostname/mcp"; tunnelId = $tunnelId; tunnelName = $tunnelName })

@@ -260,35 +260,18 @@ function Start-TailscaleFunnel([string]$Exe) {
 function Get-CloudflareNamedSettings {
   $settings = Read-JsonFile $CloudflareNamedPath
   if ($null -eq $settings) { $settings = Read-JsonFile $LegacyNamedPath }
-  if ($null -eq $settings) { throw "Cloudflare custom hostname setup is incomplete. Reopen Connection Setup." }
-  if (-not [string]$settings.tunnelName -or -not [string]$settings.hostname -or -not [string]$settings.configPath) { throw "Cloudflare custom hostname settings are incomplete." }
-  if (-not (Test-Path -LiteralPath ([string]$settings.configPath))) { throw "Cloudflare custom hostname config file is missing. Reopen Connection Setup." }
-  return $settings
+  return Resolve-DevRelayCloudflareNamedConfig -StateDir $StateDir -Settings $settings
 }
 function Get-CloudflareNamedRuntimeSettings($Settings) {
-  $sourceConfig = [string]$Settings.configPath
-  $sourceText = Get-Content -Raw -LiteralPath $sourceConfig
-  $tunnelId = [string](Get-ObjectValue $Settings "tunnelId" "")
-  if (-not $tunnelId) {
-    $match = [regex]::Match($sourceText, '(?m)^\s*tunnel:\s*([^#\r\n]+)')
-    if ($match.Success) { $tunnelId = $match.Groups[1].Value.Trim().Trim('"').Trim("'") }
-  }
-  $credentialsPath = [string](Get-ObjectValue $Settings "credentialsPath" "")
-  if (-not $credentialsPath) {
-    $match = [regex]::Match($sourceText, '(?m)^\s*credentials-file:\s*([^#\r\n]+)')
-    if ($match.Success) { $credentialsPath = $match.Groups[1].Value.Trim().Trim('"').Trim("'") }
-  }
-  if (-not $tunnelId -or -not $credentialsPath) { throw "Cloudflare custom hostname config is missing tunnel/credentials information. Reopen Connection Setup." }
-  if (-not [IO.Path]::IsPathRooted($credentialsPath)) { $credentialsPath = Join-Path (Split-Path -Parent $sourceConfig) $credentialsPath }
-  if (-not (Test-Path -LiteralPath $credentialsPath)) { throw "Cloudflare custom hostname credentials file is missing. Reopen Connection Setup." }
+  $resolved = Resolve-DevRelayCloudflareNamedConfig -StateDir $StateDir -Settings $Settings
 
   $runtimeDir = Join-Path $StateDir "cloudflare-runtime"
   Ensure-Directory $runtimeDir
   $runtimeConfig = Join-Path $runtimeDir "config.yml"
-  $yamlCredentials = $credentialsPath.Replace("\", "/")
-  $hostname = [string]$Settings.hostname
+  $yamlCredentials = ([string]$resolved.credentialsPath).Replace("\", "/")
+  $hostname = [string]$resolved.hostname
   $yaml = @"
-tunnel: $tunnelId
+tunnel: $([string]$resolved.tunnelId)
 credentials-file: $yamlCredentials
 ingress:
   - hostname: $hostname
@@ -298,7 +281,7 @@ ingress:
   - service: http_status:404
 "@
   [IO.File]::WriteAllText($runtimeConfig, $yaml, (New-Object Text.UTF8Encoding($false)))
-  return [pscustomobject]@{ tunnelName = [string]$Settings.tunnelName; hostname = $hostname; configPath = $runtimeConfig }
+  return [pscustomobject]@{ tunnelName = [string]$resolved.tunnelName; hostname = $hostname; configPath = $runtimeConfig }
 }
 
 function Start-CloudflareNamed([string]$Exe, $Settings) {

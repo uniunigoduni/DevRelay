@@ -188,3 +188,112 @@ function Read-DevRelayDpapiSecret([string]$Path) {
     finally { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($ptr) }
   } catch { return $null }
 }
+
+function Get-DevRelayObjectValue($Object, [string]$Name, $Default = $null) {
+  if ($null -eq $Object) { return $Default }
+  if ($Object -is [Collections.IDictionary]) {
+    if ($Object.Contains($Name)) { return $Object[$Name] }
+    return $Default
+  }
+  $property = $Object.PSObject.Properties[$Name]
+  if ($null -eq $property) { return $Default }
+  return $property.Value
+}
+
+function Test-DevRelayCloudflareTunnelId([string]$Value) {
+  return -not [string]::IsNullOrWhiteSpace($Value) -and $Value -match '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'
+}
+
+function Resolve-DevRelayStateRelativePath([string]$StateDir, [string]$Candidate) {
+  if ([string]::IsNullOrWhiteSpace($Candidate)) { return $null }
+  $trimmed = $Candidate.Trim()
+  if ([IO.Path]::IsPathRooted($trimmed)) { return $trimmed }
+  $normalized = $trimmed.Replace("/", [IO.Path]::DirectorySeparatorChar).Replace("\", [IO.Path]::DirectorySeparatorChar)
+  $baseFull = [IO.Path]::GetFullPath($StateDir).TrimEnd([IO.Path]::DirectorySeparatorChar, [IO.Path]::AltDirectorySeparatorChar) + [IO.Path]::DirectorySeparatorChar
+  $full = [IO.Path]::GetFullPath((Join-Path $StateDir $normalized))
+  if (-not $full.StartsWith($baseFull, [StringComparison]::OrdinalIgnoreCase)) { return $null }
+  return $full
+}
+
+function Get-DevRelayCloudflareYamlValue([string]$Text, [string]$Key) {
+  if ([string]::IsNullOrEmpty($Text)) { return "" }
+  $match = [regex]::Match($Text, "(?m)^\s*$([regex]::Escape($Key)):\s*([^#\r\n]+)")
+  if (-not $match.Success) { return "" }
+  return $match.Groups[1].Value.Trim().Trim('"').Trim("'")
+}
+
+function Resolve-DevRelayCloudflareNamedConfig([string]$StateDir, $Settings) {
+  if ($null -eq $Settings) { throw "Cloudflare custom hostname setup is incomplete. Reopen Connection Setup." }
+  $tunnelName = [string](Get-DevRelayObjectValue $Settings "tunnelName" "")
+  $hostname = [string](Get-DevRelayObjectValue $Settings "hostname" "")
+  if (-not $tunnelName -or -not $hostname) { throw "Cloudflare custom hostname settings are incomplete." }
+
+  $settingsTunnelId = ([string](Get-DevRelayObjectValue $Settings "tunnelId" "")).Trim()
+  $rawConfigPath = [string](Get-DevRelayObjectValue $Settings "configPath" "")
+  $explicitConfig = Resolve-DevRelayStateRelativePath $StateDir $rawConfigPath
+
+  $sourceConfig = $null
+  $sourceText = ""
+  if ($explicitConfig -and (Test-Path -LiteralPath $explicitConfig)) {
+    $sourceConfig = $explicitConfig
+    $sourceText = Get-Content -Raw -LiteralPath $explicitConfig
+  } else {
+    $defaultConfig = Join-Path $StateDir "cloudflare\config.yml"
+    if (Test-Path -LiteralPath $defaultConfig) {
+      $defaultText = Get-Content -Raw -LiteralPath $defaultConfig
+      $defaultTunnelId = Get-DevRelayCloudflareYamlValue $defaultText "tunnel"
+      if (-not $settingsTunnelId -or ($defaultTunnelId -and $defaultTunnelId -ieq $settingsTunnelId)) {
+        $sourceConfig = $defaultConfig
+        $sourceText = $defaultText
+      }
+    }
+  }
+
+  $tunnelId = $settingsTunnelId
+  if (-not $tunnelId -and $sourceText) {
+    $tunnelId = Get-DevRelayCloudflareYamlValue $sourceText "tunnel"
+  }
+  if (-not $tunnelId) {
+    if (-not $sourceConfig) { throw "Cloudflare custom hostname config file is missing. Reopen Connection Setup." }
+    throw "Cloudflare custom hostname config is missing tunnel/credentials information. Reopen Connection Setup."
+  }
+
+  $credCandidates = New-Object System.Collections.Generic.List[string]
+  $rawCredPath = [string](Get-DevRelayObjectValue $Settings "credentialsPath" "")
+  $resolvedCred = Resolve-DevRelayStateRelativePath $StateDir $rawCredPath
+  if ($resolvedCred) { $credCandidates.Add($resolvedCred) }
+  if ($sourceConfig -and $sourceText) {
+    $yamlCred = Get-DevRelayCloudflareYamlValue $sourceText "credentials-file"
+    if ($yamlCred) {
+      if (-not [IO.Path]::IsPathRooted($yamlCred)) {
+        $yamlCred = Join-Path (Split-Path -Parent $sourceConfig) $yamlCred
+      }
+      $credCandidates.Add($yamlCred)
+    }
+  }
+  if (Test-DevRelayCloudflareTunnelId $tunnelId) {
+    $credCandidates.Add((Join-Path $StateDir "cloudflare\$tunnelId.json"))
+  }
+
+  $credentialsPath = $null
+  foreach ($candidate in $credCandidates) {
+    if (-not [string]::IsNullOrWhiteSpace($candidate) -and (Test-Path -LiteralPath $candidate)) {
+      $credentialsPath = $candidate
+      break
+    }
+  }
+  if (-not $credentialsPath) {
+    if (-not $sourceConfig -and $credCandidates.Count -eq 0) {
+      throw "Cloudflare custom hostname config file is missing. Reopen Connection Setup."
+    }
+    throw "Cloudflare custom hostname credentials file is missing. Reopen Connection Setup."
+  }
+
+  return [pscustomobject]@{
+    tunnelId = $tunnelId
+    tunnelName = $tunnelName
+    hostname = $hostname
+    sourceConfigPath = $sourceConfig
+    credentialsPath = $credentialsPath
+  }
+}

@@ -6,7 +6,8 @@ import path from "node:path";
 import test from "node:test";
 import {
   cloudflaredAssetName, copyPrivateCredential, ensureCloudflareCredential, extractCloudflaredArchive,
-  extractOpenAITunnelClientArchive, selectOpenAITunnelClientAsset, tailscalePath
+  extractOpenAITunnelClientArchive, isCloudflareTunnelId, resolveCloudflareNamedCredentialsPath,
+  selectOpenAITunnelClientAsset, tailscalePath
 } from "./provider-actions.mjs";
 
 function crc32(bytes) {
@@ -157,5 +158,58 @@ test("OpenAI tunnel-client extraction writes only a safe executable entry", { sk
 
     await writeFile(archivePath, makeStoredZip([{ name: "../tunnel-client", data: "unsafe entry" }]));
     await assert.rejects(extractOpenAITunnelClientArchive(archivePath, path.join(root, "rejected")), /safe tunnel-client executable/);
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test("Cloudflare named credentials resolve relative paths and recover from stale moved paths", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "devrelay-cloudflare-moved-"));
+  const oldState = path.join(root, "old-location", ".devrelay");
+  const movedState = path.join(root, "new-location", ".devrelay");
+  const tunnelId = "11111111-2222-3333-4444-555555555555";
+  const movedCred = path.join(movedState, "cloudflare", `${tunnelId}.json`);
+  const outsideCred = path.join(root, "outside.json");
+  try {
+    await mkdir(path.dirname(movedCred), { recursive: true });
+    await writeFile(movedCred, "{}", "utf8");
+    await writeFile(outsideCred, "{}", "utf8");
+
+    assert.equal(isCloudflareTunnelId(tunnelId), true);
+    assert.equal(isCloudflareTunnelId("../escape"), false);
+
+    // Relative path stored by setup stays valid after moving the directory.
+    assert.equal(
+      await resolveCloudflareNamedCredentialsPath(movedState, {
+        tunnelId,
+        credentialsPath: `cloudflare/${tunnelId}.json`
+      }),
+      movedCred
+    );
+
+    // Legacy absolute path from before a move falls back to stateDir/cloudflare/<tunnelId>.json.
+    assert.equal(
+      await resolveCloudflareNamedCredentialsPath(movedState, {
+        tunnelId,
+        credentialsPath: path.join(oldState, "cloudflare", `${tunnelId}.json`)
+      }),
+      movedCred
+    );
+
+    // Relative traversal is rejected; falls back to stateDir/cloudflare/<tunnelId>.json only if tunnelId is valid.
+    assert.equal(
+      await resolveCloudflareNamedCredentialsPath(movedState, {
+        tunnelId: "../outside",
+        credentialsPath: path.relative(movedState, outsideCred)
+      }),
+      null
+    );
+
+    // Missing file with no local fallback returns null.
+    assert.equal(
+      await resolveCloudflareNamedCredentialsPath(movedState, {
+        tunnelId: "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+        credentialsPath: path.join(oldState, "cloudflare", "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee.json")
+      }),
+      null
+    );
   } finally { await rm(root, { recursive: true, force: true }); }
 });

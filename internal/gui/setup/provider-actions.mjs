@@ -333,6 +333,34 @@ async function ensureOpenAIClient(root = internalRoot) {
   } finally { await rm(tempDir, { recursive: true, force: true }); }
 }
 
+export function isCloudflareTunnelId(value) {
+  return typeof value === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value);
+}
+
+function isWithinDirectory(baseDir, targetPath) {
+  const relative = path.relative(path.resolve(baseDir), path.resolve(targetPath));
+  return relative !== "" && relative !== ".." && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
+}
+
+export async function resolveCloudflareNamedCredentialsPath(stateDir, settings) {
+  const candidates = [];
+  if (typeof settings?.credentialsPath === "string" && settings.credentialsPath.trim()) {
+    const raw = settings.credentialsPath.trim();
+    const resolved = path.isAbsolute(raw) ? raw : path.resolve(stateDir, raw);
+    if (path.isAbsolute(raw) || isWithinDirectory(stateDir, resolved)) candidates.push(resolved);
+  }
+  if (isCloudflareTunnelId(settings?.tunnelId)) {
+    candidates.push(path.join(stateDir, "cloudflare", `${settings.tunnelId}.json`));
+  }
+  for (const candidate of candidates) {
+    try {
+      await access(candidate);
+      return candidate;
+    } catch {}
+  }
+  return null;
+}
+
 export async function runProviderAction(action, input = {}, {
   port = 7317,
   internalRoot: root = internalRoot,
@@ -468,7 +496,13 @@ export async function runProviderAction(action, input = {}, {
     const configPath = path.join(cloudflareDir, "config.yml");
     const config = `tunnel: ${tunnelId}\ncredentials-file: ${JSON.stringify(credentialsPath)}\ningress:\n  - hostname: ${hostname}\n    service: http://127.0.0.1:${port}\n    originRequest:\n      httpHostHeader: localhost\n  - service: http_status:404\n`;
     await writeFile(configPath, config, { encoding: "utf8", mode: 0o600 });
-    const saved = { tunnelId, tunnelName, hostname, configPath, credentialsPath };
+    const saved = {
+      tunnelId,
+      tunnelName,
+      hostname,
+      configPath: path.posix.join("cloudflare", "config.yml"),
+      credentialsPath: path.posix.join("cloudflare", `${tunnelId}.json`)
+    };
     await writeJson(cloudflareNamedPath, saved);
     await writeJson(legacyNamedPath, saved);
     return { ok: true, publicUrl: `https://${hostname}/mcp`, tunnelId, tunnelName };
