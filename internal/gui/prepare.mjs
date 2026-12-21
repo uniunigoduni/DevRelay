@@ -30,20 +30,20 @@ export function shouldInstall({ hasNodeModules, recordedHash, lockHash }) {
   return !hasNodeModules || (recordedHash ?? lockHash) !== lockHash;
 }
 
-export async function ensureBuild({ log, run }) {
+export async function ensureBuild({ log, run, force = false }) {
   const entryPath = path.join(internalRoot, "dist", "src", "main.js");
   const statePath = path.join(stateDir, "launcher-state.json");
   let state = {};
   try { state = JSON.parse(await readFile(statePath, "utf8")) ?? {}; } catch {}
   let lockHash = "missing";
   try { lockHash = createHash("sha256").update(await readFile(path.join(internalRoot, "package-lock.json"))).digest("hex"); } catch {}
-  if (shouldInstall({ hasNodeModules: await exists(path.join(internalRoot, "node_modules")), recordedHash: state.packageLockHash, lockHash })) {
+  if (force || shouldInstall({ hasNodeModules: await exists(path.join(internalRoot, "node_modules")), recordedHash: state.packageLockHash, lockHash })) {
     log("Installing npm dependencies...");
     await run("npm", ["ci"]);
   }
   const entryStat = await stat(entryPath).catch(() => null);
   const inputs = [path.join(internalRoot, "package.json"), path.join(internalRoot, "tsconfig.json"), ...await sourceFiles(path.join(internalRoot, "src"))];
-  let stale = !entryStat;
+  let stale = force || !entryStat;
   for (const file of inputs) {
     const inputStat = await stat(file).catch(() => null);
     if (inputStat && entryStat && inputStat.mtimeMs > entryStat.mtimeMs) { stale = true; break; }
@@ -91,7 +91,7 @@ if (process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToP
       console.log(message);
       if (!notified) { notified = true; notify("Preparing DevRelay. The first start can take a few minutes."); }
     };
-    await ensureBuild({ log, run: runInherited });
+    await ensureBuild({ log, run: runInherited, force: process.env.DEVRELAY_FORCE_PREPARE === "1" });
     if (!await exists(path.join(internalRoot, "node_modules", "electron", "dist"))) log("Downloading Electron...");
     // Electron downloads its binary on first require; do it here instead of while a window is expected.
     createRequire(import.meta.url)("electron");
