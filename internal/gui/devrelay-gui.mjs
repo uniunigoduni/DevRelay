@@ -716,13 +716,14 @@ async function launchWindow() {
   });
   windowHost.once("error", (error) => {
     pushLog(pluginLogs, `[GUI] Window launch failed: ${error.message}`, "error");
+    process.stderr.write(`[GUI] Window launch failed: ${error.message}\n`);
     recordLifecycle("gui-host.error", { pid: hostRecord.pid, message: error.message });
     void captureDiagnosticSnapshot("gui-host-error", { pid: hostRecord.pid, message: error.message });
-    void shutdown("GUI launch failed");
+    void shutdown("GUI launch failed", 1);
   });
 }
 
-async function shutdown(reason) {
+async function shutdown(reason, exitCode = 0) {
   if (shuttingDown) return;
   shuttingDown = true;
   recordLifecycle("controller.shutdown-begin", { reason, windowHostPid: windowHost?.pid ?? null, launcherPid: runtime?.pid ?? null });
@@ -735,16 +736,17 @@ async function shutdown(reason) {
   if (setupProcess?.pid) await taskkill(setupProcess.pid, { graceful: process.platform !== "win32" });
   await new Promise((resolve) => server.close(resolve));
   if (windowHost?.pid) await taskkill(windowHost.pid);
-  process.exit(0);
+  process.exit(exitCode);
 }
 
 process.on("SIGINT", () => { recordLifecycle("controller.signal", { signal: "SIGINT" }); void shutdown("SIGINT"); });
 process.on("SIGTERM", () => { recordLifecycle("controller.signal", { signal: "SIGTERM" }); void shutdown("SIGTERM"); });
 process.on("uncaughtException", (error) => {
   pushLog(pluginLogs, `[GUI] Fatal: ${error.stack ?? error.message}`, "error");
+  process.stderr.write(`[GUI] Fatal: ${error.stack ?? error.message}\n`);
   recordLifecycle("controller.uncaught-exception", { message: error.message, stack: error.stack ?? null });
   void captureDiagnosticSnapshot("uncaught-exception", { message: error.message });
-  void shutdown("uncaught exception");
+  void shutdown("uncaught exception", 1);
 });
 process.on("unhandledRejection", (error) => {
   pushLog(pluginLogs, `[GUI] Rejection: ${String(error)}`, "error");
@@ -787,6 +789,7 @@ server.listen(guiPort, "127.0.0.1", () => {
   pushLog(pluginLogs, `[GUI] DevRelay control window ready on 127.0.0.1:${guiPort}`);
   void launchWindow().catch((error) => {
     pushLog(pluginLogs, `[GUI] Window launch failed: ${error.message}`, "error");
-    void shutdown("GUI launch failed");
+    process.stderr.write(`[GUI] Window launch failed: ${error.message}\n`);
+    void shutdown("GUI launch failed", 1);
   });
 });

@@ -439,7 +439,7 @@ function taskkill(pid) {
   });
 }
 
-async function shutdown() {
+async function shutdown(exitCode = 0) {
   if (shuttingDown) return;
   shuttingDown = true;
   if (activeSetupChild?.pid) await taskkill(activeSetupChild.pid);
@@ -447,7 +447,7 @@ async function shutdown() {
   await restoreConnectionBackup();
   await new Promise((resolve) => server.close(resolve));
   if (windowHost?.pid) await taskkill(windowHost.pid);
-  process.exit(0);
+  process.exit(exitCode);
 }
 
 const server = http.createServer(async (req, res) => {
@@ -534,7 +534,10 @@ async function launchWindow() {
     cwd: internalRoot, detached: process.platform !== "win32", env: electronSpawnEnvironment(), stdio: "ignore"
   });
   windowHost.once("exit", () => { windowHost = null; if (!shuttingDown) void shutdown(); });
-  windowHost.once("error", () => { if (!shuttingDown) void shutdown(); });
+  windowHost.once("error", (error) => {
+    process.stderr.write(`DevRelay setup window failed to start: ${error.message}\n`);
+    if (!shuttingDown) void shutdown(1);
+  });
 }
 
 server.on("error", (error) => {
@@ -544,7 +547,10 @@ server.on("error", (error) => {
 
 server.listen(setupPort, "127.0.0.1", () => {
   if (process.env.DEVRELAY_SETUP_HEADLESS === "1") return;
-  void launchWindow().catch(() => { void shutdown(); });
+  void launchWindow().catch((error) => {
+    process.stderr.write(`DevRelay setup window launch failed: ${error instanceof Error ? error.message : String(error)}\n`);
+    void shutdown(1);
+  });
 });
 
 process.on("SIGINT", () => { void shutdown(); });
