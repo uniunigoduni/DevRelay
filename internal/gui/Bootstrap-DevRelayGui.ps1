@@ -8,6 +8,8 @@ $DialogHandledExitCode = 20
 $MinNodeMajor = 20
 $NodeWingetId = "OpenJS.NodeJS.LTS"
 $NodeDownloadUrl = "https://nodejs.org/en/download"
+$GuiPort = if ([string]$env:DEVRELAY_BOOTSTRAP_GUI_PORT -match '^\d+$') { [int]$env:DEVRELAY_BOOTSTRAP_GUI_PORT } else { 7318 }
+$SetupPort = if ([string]$env:DEVRELAY_BOOTSTRAP_SETUP_PORT -match '^\d+$') { [int]$env:DEVRELAY_BOOTSTRAP_SETUP_PORT } else { 7319 }
 
 $GuiRoot = $PSScriptRoot
 $InternalRoot = Split-Path -Parent $GuiRoot
@@ -106,7 +108,13 @@ function Show-StartupDialog([string]$Message, [string]$Title = "DevRelay", [stri
   try {
     Add-Type -AssemblyName System.Windows.Forms
     $mbButtons = if ($Buttons -eq "YesNo") { [Windows.Forms.MessageBoxButtons]::YesNo } else { [Windows.Forms.MessageBoxButtons]::OK }
-    $mbIcon = if ($Icon -eq "Warning") { [Windows.Forms.MessageBoxIcon]::Warning } else { [Windows.Forms.MessageBoxIcon]::Error }
+    $mbIcon = if ($Icon -eq "Warning") {
+      [Windows.Forms.MessageBoxIcon]::Warning
+    } elseif ($Icon -eq "Information") {
+      [Windows.Forms.MessageBoxIcon]::Information
+    } else {
+      [Windows.Forms.MessageBoxIcon]::Error
+    }
     $owner = New-Object Windows.Forms.Form
     $owner.TopMost = $true
     $owner.StartPosition = [Windows.Forms.FormStartPosition]::CenterScreen
@@ -123,7 +131,7 @@ function Show-StartupDialog([string]$Message, [string]$Title = "DevRelay", [stri
     Write-BootstrapLog "WARN" "WinForms dialog failed ($($_.Exception.Message)); falling back to WScript.Shell.Popup."
     try {
       $btnFlag = if ($Buttons -eq "YesNo") { 4 } else { 0 }
-      $iconFlag = if ($Icon -eq "Warning") { 48 } else { 16 }
+      $iconFlag = if ($Icon -eq "Warning") { 48 } elseif ($Icon -eq "Information") { 64 } else { 16 }
       $popupFlags = $btnFlag + $iconFlag + 4096
       $shell = New-Object -ComObject WScript.Shell
       $code = $shell.Popup($Message, 0, $Title, $popupFlags)
@@ -136,6 +144,24 @@ function Show-StartupDialog([string]$Message, [string]$Title = "DevRelay", [stri
       return "OK"
     }
   }
+}
+
+function Show-AlreadyRunningDialog([string]$Kind, [int]$Port) {
+  $headline = if ($Kind -eq "setup") {
+    "DevRelay Connection Setup is already running on 127.0.0.1:$Port."
+  } else {
+    "DevRelay is already running on 127.0.0.1:$Port."
+  }
+  $message = @(
+    $headline,
+    "",
+    "If you do not see the window, it may be minimized, on another desktop, or running in another session (such as a background or SSH session). Close the existing DevRelay process and try again.",
+    "",
+    "Log: $($script:ActiveLogPath)"
+  ) -join [Environment]::NewLine
+  Write-BootstrapLog "INFO" $headline
+  [void](Show-StartupDialog -Message $message -Title "DevRelay" -Buttons "OK" -Icon "Information")
+  exit $DialogHandledExitCode
 }
 
 function Fail-WithDialog([string]$Summary, [string]$Details = "", [string]$Hint = "") {
@@ -484,8 +510,11 @@ try {
   }
   if (-not $ownsMutex) { exit 0 }
 
-  if ((Test-LocalHttpOk "http://127.0.0.1:7318/api/state") -or (Test-LocalHttpOk "http://127.0.0.1:7319/api/progress")) {
-    exit 0
+  if (Test-LocalHttpOk "http://127.0.0.1:$GuiPort/api/state") {
+    Show-AlreadyRunningDialog -Kind "gui" -Port $GuiPort
+  }
+  if (Test-LocalHttpOk "http://127.0.0.1:$SetupPort/api/progress") {
+    Show-AlreadyRunningDialog -Kind "setup" -Port $SetupPort
   }
 
   Write-BootstrapLog "INFO" "Starting DevRelay desktop bootstrap."
@@ -593,7 +622,7 @@ try {
   $deadline = [DateTime]::UtcNow.AddSeconds(15)
   $guiReady = $false
   while ([DateTime]::UtcNow -lt $deadline) {
-    if (Test-LocalHttpOk "http://127.0.0.1:7318/api/state") {
+    if (Test-LocalHttpOk "http://127.0.0.1:$GuiPort/api/state") {
       $guiReady = $true
       break
     }
@@ -605,31 +634,30 @@ try {
   if ($guiReady) {
     Start-Sleep -Milliseconds 400
     $guiProc.Refresh()
-    if ($guiProc.HasExited -and ($guiProc.ExitCode -ne 0 -or -not (Test-LocalHttpOk "http://127.0.0.1:7318/api/state"))) {
+    if ($guiProc.HasExited -and ($guiProc.ExitCode -ne 0 -or -not (Test-LocalHttpOk "http://127.0.0.1:$GuiPort/api/state"))) {
       $startupOutput = Combine-ProcessOutput (Read-Utf8TextSafe $guiOutPath) (Read-Utf8TextSafe $guiErrPath)
       Fail-WithDialog `
         -Summary "DevRelay closed immediately after starting (exit code $($guiProc.ExitCode))." `
         -Details $startupOutput `
         -Hint "Check the latest session folder under internal\.devrelay\logs\ as well as the log below."
     }
-    Write-BootstrapLog "INFO" "DevRelay GUI controller is ready on 127.0.0.1:7318."
+    Write-BootstrapLog "INFO" "DevRelay GUI controller is ready on 127.0.0.1:$GuiPort."
     exit 0
   }
 
   $guiProc.Refresh()
   if ($guiProc.HasExited) {
-    if (Test-LocalHttpOk "http://127.0.0.1:7318/api/state") {
-      Write-BootstrapLog "INFO" "Another DevRelay GUI instance is already serving 127.0.0.1:7318."
-      exit 0
+    if (Test-LocalHttpOk "http://127.0.0.1:$GuiPort/api/state") {
+      Show-AlreadyRunningDialog -Kind "gui" -Port $GuiPort
     }
     $startupOutput = Combine-ProcessOutput (Read-Utf8TextSafe $guiOutPath) (Read-Utf8TextSafe $guiErrPath)
     Fail-WithDialog `
       -Summary "DevRelay exited before its window became ready (exit code $($guiProc.ExitCode))." `
       -Details $startupOutput `
-      -Hint "Verify port 7318 is free, Electron can run, and check internal\.devrelay\logs\."
+      -Hint "Verify port $GuiPort is free, Electron can run, and check internal\.devrelay\logs\."
   }
 
-  Write-BootstrapLog "WARN" "DevRelay GUI process (PID $($guiProc.Id)) did not answer on 127.0.0.1:7318 within 15 seconds; leaving it running."
+  Write-BootstrapLog "WARN" "DevRelay GUI process (PID $($guiProc.Id)) did not answer on 127.0.0.1:$GuiPort within 15 seconds; leaving it running."
   exit 0
 } catch {
   $detail = $_.Exception.Message

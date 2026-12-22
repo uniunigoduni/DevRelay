@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { spawn } from "node:child_process";
 import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import http from "node:http";
+import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -28,18 +30,39 @@ function run(file, args, env = {}) {
   });
 }
 
-async function isPortServing(url) {
-  try {
-    const response = await fetch(url, { signal: AbortSignal.timeout(500) });
-    return response.status === 200;
-  } catch {
-    return false;
-  }
+function getFreePort() {
+  return new Promise((resolve, reject) => {
+    const srv = net.createServer();
+    srv.once("error", reject);
+    srv.listen(0, "127.0.0.1", () => {
+      const addr = srv.address();
+      const port = typeof addr === "object" && addr ? addr.port : 0;
+      srv.close(() => resolve(port));
+    });
+  });
 }
 
-async function guiAlreadyRunning() {
-  return (await isPortServing("http://127.0.0.1:7318/api/state")) ||
-    (await isPortServing("http://127.0.0.1:7319/api/progress"));
+function startStubServer(pathname) {
+  return new Promise((resolve, reject) => {
+    const server = http.createServer((req, res) => {
+      if (req.url === pathname) {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end("{}");
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", () => {
+      const addr = server.address();
+      const port = typeof addr === "object" && addr ? addr.port : 0;
+      resolve({
+        port,
+        close: () => new Promise((done) => server.close(() => done()))
+      });
+    });
+  });
 }
 
 async function createFakeCheckout(dir, {
@@ -100,18 +123,22 @@ async function createFakeCheckout(dir, {
 async function runBootstrap(checkout, extraEnv = {}) {
   const windir = process.env.WINDIR || "C:\\Windows";
   const powershellExe = path.join(windir, "System32/WindowsPowerShell/v1.0/powershell.exe");
+  const guiPort = extraEnv.DEVRELAY_BOOTSTRAP_GUI_PORT ?? String(await getFreePort());
+  const setupPort = extraEnv.DEVRELAY_BOOTSTRAP_SETUP_PORT ?? String(await getFreePort());
   const result = await run(powershellExe, [
     "-NoLogo", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", checkout.bootstrapPath
   ], {
     DEVRELAY_BOOTSTRAP_NO_DIALOG: "1",
     DEVRELAY_BOOTSTRAP_DIALOG_LOG: checkout.dialogLog,
     DEVRELAY_BOOTSTRAP_SKIP_PATH_REFRESH: "1",
+    DEVRELAY_BOOTSTRAP_GUI_PORT: guiPort,
+    DEVRELAY_BOOTSTRAP_SETUP_PORT: setupPort,
     ...extraEnv
   });
   const dialogLines = await readFile(checkout.dialogLog, "utf8").catch(() => "");
   const dialogs = dialogLines.trim().split(/\r?\n/).filter(Boolean).map((line) => JSON.parse(line));
   const log = await readFile(checkout.launcherLog, "utf8").catch(() => "");
-  return { result, dialogs, log };
+  return { result, dialogs, log, guiPort, setupPort };
 }
 
 async function findCsc() {
@@ -140,8 +167,45 @@ async function buildStubNodeExe(dir, outputVersion) {
   return exePath;
 }
 
+test("already running GUI controller shows information dialog", { skip: !isWin }, async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), "devrelay-bootstrap-running-gui-"));
+  const server = await startStubServer("/api/state");
+  try {
+    const checkout = await createFakeCheckout(dir);
+    const { result, dialogs, log } = await runBootstrap(checkout, {
+      DEVRELAY_BOOTSTRAP_GUI_PORT: String(server.port)
+    });
+    assert.equal(result.code, 20);
+    assert.equal(dialogs.length, 1);
+    assert.equal(dialogs[0].icon, "Information");
+    assert.match(dialogs[0].message, new RegExp(`DevRelay is already running on 127\\.0\\.0\\.1:${server.port}`));
+    assert.match(log, new RegExp(`already running on 127\\.0\\.0\\.1:${server.port}`));
+  } finally {
+    await server.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("already running setup wizard shows information dialog", { skip: !isWin }, async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), "devrelay-bootstrap-running-setup-"));
+  const server = await startStubServer("/api/progress");
+  try {
+    const checkout = await createFakeCheckout(dir);
+    const { result, dialogs, log } = await runBootstrap(checkout, {
+      DEVRELAY_BOOTSTRAP_SETUP_PORT: String(server.port)
+    });
+    assert.equal(result.code, 20);
+    assert.equal(dialogs.length, 1);
+    assert.equal(dialogs[0].icon, "Information");
+    assert.match(dialogs[0].message, new RegExp(`DevRelay Connection Setup is already running on 127\\.0\\.0\\.1:${server.port}`));
+    assert.match(log, new RegExp(`Connection Setup is already running on 127\\.0\\.0\\.1:${server.port}`));
+  } finally {
+    await server.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
 test("missing required application files shows error dialog and logs", { skip: !isWin }, async (t) => {
-  if (await guiAlreadyRunning()) return t.skip("DevRelay GUI is already listening on 7318/7319");
   const dir = await mkdtemp(path.join(os.tmpdir(), "devrelay-bootstrap-files-"));
   try {
     const checkout = await createFakeCheckout(dir, { skipFiles: ["gui/devrelay-gui.mjs", "package-lock.json"] });
@@ -158,7 +222,6 @@ test("missing required application files shows error dialog and logs", { skip: !
 });
 
 test("missing node.exe shows missing dependency dialog", { skip: !isWin }, async (t) => {
-  if (await guiAlreadyRunning()) return t.skip("DevRelay GUI is already listening on 7318/7319");
   const dir = await mkdtemp(path.join(os.tmpdir(), "devrelay-bootstrap-nonode-"));
   const emptyBin = path.join(dir, "empty-bin");
   await mkdir(emptyBin, { recursive: true });
@@ -176,7 +239,6 @@ test("missing node.exe shows missing dependency dialog", { skip: !isWin }, async
 });
 
 test("outdated node.exe (<20) shows version error dialog", { skip: !isWin }, async (t) => {
-  if (await guiAlreadyRunning()) return t.skip("DevRelay GUI is already listening on 7318/7319");
   const dir = await mkdtemp(path.join(os.tmpdir(), "devrelay-bootstrap-oldnode-"));
   const stubDir = path.join(dir, "bin");
   await mkdir(stubDir, { recursive: true });
@@ -196,7 +258,6 @@ test("outdated node.exe (<20) shows version error dialog", { skip: !isWin }, asy
 });
 
 test("node.exe without npm.cmd shows missing npm dialog", { skip: !isWin }, async (t) => {
-  if (await guiAlreadyRunning()) return t.skip("DevRelay GUI is already listening on 7318/7319");
   const dir = await mkdtemp(path.join(os.tmpdir(), "devrelay-bootstrap-nonpm-"));
   const stubDir = path.join(dir, "bin");
   await mkdir(stubDir, { recursive: true });
@@ -214,7 +275,6 @@ test("node.exe without npm.cmd shows missing npm dialog", { skip: !isWin }, asyn
 });
 
 test("dependency setup failure surfaces stderr and exit code in dialog", { skip: !isWin }, async (t) => {
-  if (await guiAlreadyRunning()) return t.skip("DevRelay GUI is already listening on 7318/7319");
   const dir = await mkdtemp(path.join(os.tmpdir(), "devrelay-bootstrap-setupfail-"));
   try {
     const checkout = await createFakeCheckout(dir, {
@@ -232,7 +292,6 @@ test("dependency setup failure surfaces stderr and exit code in dialog", { skip:
 });
 
 test("damaged runtime dependencies (missing dist and electron) shows repair dialog", { skip: !isWin }, async (t) => {
-  if (await guiAlreadyRunning()) return t.skip("DevRelay GUI is already listening on 7318/7319");
   const dir = await mkdtemp(path.join(os.tmpdir(), "devrelay-bootstrap-damaged-"));
   try {
     const checkout = await createFakeCheckout(dir, {
@@ -251,7 +310,6 @@ test("damaged runtime dependencies (missing dist and electron) shows repair dial
 });
 
 test("setup-state.mjs failure shows error dialog with stderr", { skip: !isWin }, async (t) => {
-  if (await guiAlreadyRunning()) return t.skip("DevRelay GUI is already listening on 7318/7319");
   const dir = await mkdtemp(path.join(os.tmpdir(), "devrelay-bootstrap-statefail-"));
   try {
     const checkout = await createFakeCheckout(dir, {
@@ -268,7 +326,6 @@ test("setup-state.mjs failure shows error dialog with stderr", { skip: !isWin },
 });
 
 test("setup-wizard.mjs failure shows error dialog with stderr", { skip: !isWin }, async (t) => {
-  if (await guiAlreadyRunning()) return t.skip("DevRelay GUI is already listening on 7318/7319");
   const dir = await mkdtemp(path.join(os.tmpdir(), "devrelay-bootstrap-wizardfail-"));
   try {
     const checkout = await createFakeCheckout(dir, {
@@ -286,7 +343,6 @@ test("setup-wizard.mjs failure shows error dialog with stderr", { skip: !isWin }
 });
 
 test("devrelay-gui.mjs early exit shows error dialog with startup stderr", { skip: !isWin }, async (t) => {
-  if (await guiAlreadyRunning()) return t.skip("DevRelay GUI is already listening on 7318/7319");
   const dir = await mkdtemp(path.join(os.tmpdir(), "devrelay-bootstrap-guifail-"));
   try {
     const checkout = await createFakeCheckout(dir, {

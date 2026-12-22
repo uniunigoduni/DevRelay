@@ -157,6 +157,7 @@ on run argv
   set dlgIcon to item 4 of argv
   set alertType to critical
   if dlgIcon is "Warning" then set alertType to warning
+  if dlgIcon is "Information" then set alertType to informational
   if dlgButtons is "YesNo" then
     try
       set res to display alert dlgTitle message dlgMsg as alertType buttons {"No", "Yes"} default button "Yes" cancel button "No"
@@ -189,6 +190,7 @@ APPLESCRIPT
       else
         z_flag="--error"
         [ "$icon" = "Warning" ] && z_flag="--warning"
+        [ "$icon" = "Information" ] && z_flag="--info"
         zenity "$z_flag" --title="$title" --text="$msg" --no-markup --width=480 >/dev/null 2>&1 || true
         printf 'OK\n'
         return 0
@@ -202,7 +204,10 @@ APPLESCRIPT
         fi
         return 0
       else
-        kdialog --error "$msg" --title "$title" >/dev/null 2>&1 || true
+        k_flag="--error"
+        [ "$icon" = "Warning" ] && k_flag="--sorry"
+        [ "$icon" = "Information" ] && k_flag="--msgbox"
+        kdialog "$k_flag" "$msg" --title "$title" >/dev/null 2>&1 || true
         printf 'OK\n'
         return 0
       fi
@@ -220,7 +225,9 @@ APPLESCRIPT
         return 0
       fi
     elif command -v notify-send >/dev/null 2>&1; then
-      notify-send -u critical "$title" "$msg" >/dev/null 2>&1 || true
+      ns_urgency="critical"
+      [ "$icon" = "Information" ] && ns_urgency="normal"
+      notify-send -u "$ns_urgency" "$title" "$msg" >/dev/null 2>&1 || true
     fi
   fi
 
@@ -229,6 +236,24 @@ APPLESCRIPT
   else
     printf 'OK\n'
   fi
+}
+
+notify_already_running() {
+  nar_kind=$1
+  nar_port=$2
+  if [ "$nar_kind" = "setup" ]; then
+    nar_headline="DevRelay Connection Setup is already running on 127.0.0.1:${nar_port}."
+  else
+    nar_headline="DevRelay is already running on 127.0.0.1:${nar_port}."
+  fi
+  nar_body="${nar_headline}
+
+If you do not see the window, it may be minimized, on another desktop, or running in another session (such as a background or SSH session). Close the existing DevRelay process and try again.
+
+Log: $active_log"
+  write_log "INFO" "$nar_headline"
+  show_dialog "$nar_body" "DevRelay" "OK" "Information" >/dev/null
+  exit "$DIALOG_HANDLED_EXIT_CODE"
 }
 
 fail_with_dialog() {
@@ -460,8 +485,11 @@ if [ -d "$state" ]; then
   trap 'rm -rf "$lock_dir" 2>/dev/null || true' EXIT
 fi
 
-if test_local_http_ok "http://127.0.0.1:${gui_port}/api/state" || test_local_http_ok "http://127.0.0.1:${setup_port}/api/progress"; then
-  exit 0
+if test_local_http_ok "http://127.0.0.1:${gui_port}/api/state"; then
+  notify_already_running "gui" "$gui_port"
+fi
+if test_local_http_ok "http://127.0.0.1:${setup_port}/api/progress"; then
+  notify_already_running "setup" "$setup_port"
 fi
 
 write_log "INFO" "Starting DevRelay desktop bootstrap ($os_name)."
@@ -620,8 +648,7 @@ if ! kill -0 "$gui_pid" 2>/dev/null; then
   wait "$gui_pid" 2>/dev/null
   gui_code=$?
   if test_local_http_ok "http://127.0.0.1:${gui_port}/api/state"; then
-    write_log "INFO" "Another DevRelay GUI instance is already serving 127.0.0.1:${gui_port}."
-    exit 0
+    notify_already_running "gui" "$gui_port"
   fi
   fail_with_dialog \
     "DevRelay exited before its window became ready (exit code $gui_code)." \

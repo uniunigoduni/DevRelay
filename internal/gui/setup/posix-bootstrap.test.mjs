@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { spawn } from "node:child_process";
 import { chmod, copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import http from "node:http";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
@@ -36,6 +37,29 @@ function getFreePort() {
       const addr = srv.address();
       const port = typeof addr === "object" && addr ? addr.port : 0;
       srv.close(() => resolve(port));
+    });
+  });
+}
+
+function startStubServer(pathname) {
+  return new Promise((resolve, reject) => {
+    const server = http.createServer((req, res) => {
+      if (req.url === pathname) {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end("{}");
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", () => {
+      const addr = server.address();
+      const port = typeof addr === "object" && addr ? addr.port : 0;
+      resolve({
+        port,
+        close: () => new Promise((done) => server.close(() => done()))
+      });
     });
   });
 }
@@ -129,6 +153,44 @@ async function createMinimalBinDir(dir, includeTools = ["awk", "cat", "chmod", "
   }
   return binDir;
 }
+
+test("already running GUI controller shows information dialog", { skip: !isPosix }, async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), "devrelay-posix-running-gui-"));
+  const server = await startStubServer("/api/state");
+  try {
+    const checkout = await createFakeCheckout(dir);
+    const { result, dialogs, log } = await runBootstrap(checkout, {
+      DEVRELAY_BOOTSTRAP_GUI_PORT: String(server.port)
+    });
+    assert.equal(result.code, 20);
+    assert.equal(dialogs.length, 1);
+    assert.equal(dialogs[0].icon, "Information");
+    assert.match(dialogs[0].message, new RegExp(`DevRelay is already running on 127\\.0\\.0\\.1:${server.port}`));
+    assert.match(log, new RegExp(`already running on 127\\.0\\.0\\.1:${server.port}`));
+  } finally {
+    await server.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("already running setup wizard shows information dialog", { skip: !isPosix }, async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), "devrelay-posix-running-setup-"));
+  const server = await startStubServer("/api/progress");
+  try {
+    const checkout = await createFakeCheckout(dir);
+    const { result, dialogs, log } = await runBootstrap(checkout, {
+      DEVRELAY_BOOTSTRAP_SETUP_PORT: String(server.port)
+    });
+    assert.equal(result.code, 20);
+    assert.equal(dialogs.length, 1);
+    assert.equal(dialogs[0].icon, "Information");
+    assert.match(dialogs[0].message, new RegExp(`DevRelay Connection Setup is already running on 127\\.0\\.0\\.1:${server.port}`));
+    assert.match(log, new RegExp(`Connection Setup is already running on 127\\.0\\.0\\.1:${server.port}`));
+  } finally {
+    await server.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
 
 test("missing required application files shows error dialog and logs", { skip: !isPosix }, async () => {
   const dir = await mkdtemp(path.join(os.tmpdir(), "devrelay-posix-files-"));
