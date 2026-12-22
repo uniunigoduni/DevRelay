@@ -33,30 +33,60 @@ export function shouldInstall({ hasNodeModules, recordedHash, lockHash }) {
 export async function ensureBuild({ log, run, force = false }) {
   const entryPath = path.join(internalRoot, "dist", "src", "main.js");
   const statePath = path.join(stateDir, "launcher-state.json");
+  const lockPath = path.join(internalRoot, "package-lock.json");
+  const [stateRaw, hasNodeModules, lockStat, entryStat] = await Promise.all([
+    readFile(statePath, "utf8").catch(() => null),
+    exists(path.join(internalRoot, "node_modules")),
+    stat(lockPath).catch(() => null),
+    stat(entryPath).catch(() => null)
+  ]);
   let state = {};
-  try { state = JSON.parse(await readFile(statePath, "utf8")) ?? {}; } catch {}
+  if (stateRaw) { try { state = JSON.parse(stateRaw) ?? {}; } catch {} }
+
+  const lockUnchanged = Boolean(
+    lockStat &&
+    typeof state.packageLockHash === "string" &&
+    state.packageLockHash &&
+    state.packageLockSize === lockStat.size &&
+    state.packageLockMtimeMs === lockStat.mtimeMs
+  );
   let lockHash = "missing";
-  try { lockHash = createHash("sha256").update(await readFile(path.join(internalRoot, "package-lock.json"))).digest("hex"); } catch {}
-  if (force || shouldInstall({ hasNodeModules: await exists(path.join(internalRoot, "node_modules")), recordedHash: state.packageLockHash, lockHash })) {
+  if (lockUnchanged) {
+    lockHash = state.packageLockHash;
+  } else if (lockStat) {
+    try { lockHash = createHash("sha256").update(await readFile(lockPath)).digest("hex"); } catch {}
+  }
+
+  let didInstallOrBuild = false;
+  if (force || shouldInstall({ hasNodeModules, recordedHash: state.packageLockHash, lockHash })) {
     log("Installing npm dependencies...");
     await run("npm", ["ci"]);
+    didInstallOrBuild = true;
   }
-  const entryStat = await stat(entryPath).catch(() => null);
   const inputs = [path.join(internalRoot, "package.json"), path.join(internalRoot, "tsconfig.json"), ...await sourceFiles(path.join(internalRoot, "src"))];
   let stale = force || !entryStat;
-  for (const file of inputs) {
-    const inputStat = await stat(file).catch(() => null);
-    if (inputStat && entryStat && inputStat.mtimeMs > entryStat.mtimeMs) { stale = true; break; }
+  if (!stale) {
+    const stats = await Promise.all(inputs.map((file) => stat(file).catch(() => null)));
+    stale = stats.some((inputStat) => inputStat && inputStat.mtimeMs > entryStat.mtimeMs);
   }
   if (stale) {
     log("Building DevRelay...");
     await run("npm", ["run", "build"]);
+    didInstallOrBuild = true;
   }
-  await mkdir(stateDir, { recursive: true, mode: 0o700 });
-  await writeFile(statePath, `${JSON.stringify({ packageLockHash: lockHash, lastPreparedAt: new Date().toISOString() }, null, 2)}\n`, { encoding: "utf8", mode: 0o600 });
+  if (didInstallOrBuild || !lockUnchanged || state.packageLockHash !== lockHash) {
+    await mkdir(stateDir, { recursive: true, mode: 0o700 });
+    const nextState = {
+      packageLockHash: lockHash,
+      ...(lockStat ? { packageLockSize: lockStat.size, packageLockMtimeMs: lockStat.mtimeMs } : {}),
+      lastPreparedAt: new Date().toISOString()
+    };
+    await writeFile(statePath, `${JSON.stringify(nextState, null, 2)}\n`, { encoding: "utf8", mode: 0o600 });
+  }
 }
 
 export async function guiIsRunning() {
+  if (process.env.DEVRELAY_SKIP_RUNNING_CHECK === "1") return false;
   for (const url of ["http://127.0.0.1:7318/api/state", "http://127.0.0.1:7319/api/progress"]) {
     try {
       if ((await fetch(url, { signal: AbortSignal.timeout(700) })).ok) return true;

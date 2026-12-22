@@ -103,8 +103,12 @@ export async function detectDeviceFacts(): Promise<DeviceFacts> {
       "/sys/devices/virtual/dmi/id/product_name"
     ]);
   } else if (platform === "macos") {
-    cpuModel = await macValue("machdep.cpu.brand_string") ?? cpuModel;
-    boardModel = await macValue("hw.model");
+    const [macCpu, macBoard] = await Promise.all([
+      macValue("machdep.cpu.brand_string"),
+      macValue("hw.model")
+    ]);
+    cpuModel = macCpu ?? cpuModel;
+    boardModel = macBoard;
   }
 
   return { platform, arch: process.arch, cpuModel, boardModel };
@@ -130,23 +134,51 @@ async function readStored(filePath: string): Promise<StoredIdentity> {
   } catch { return {}; }
 }
 
+function arraysEqual(left: unknown, right: string[]): boolean {
+  if (!Array.isArray(left) || left.length !== right.length) return false;
+  for (let i = 0; i < right.length; i += 1) {
+    if (left[i] !== right[i]) return false;
+  }
+  return true;
+}
+
+function factsEqual(left: DeviceFacts | undefined, right: DeviceFacts): boolean {
+  return left !== undefined &&
+    left.platform === right.platform &&
+    left.arch === right.arch &&
+    left.cpuModel === right.cpuModel &&
+    left.boardModel === right.boardModel;
+}
+
 export async function loadDeviceIdentity(stateDir: string): Promise<DeviceIdentity> {
-  await mkdir(stateDir, { recursive: true });
   const filePath = path.join(stateDir, "device.json");
-  const stored = await readStored(filePath);
-  const facts = await detectDeviceFacts();
+  const [stored, facts] = await Promise.all([readStored(filePath), detectDeviceFacts()]);
   const defaultName = makeDefaultDeviceName(facts);
   const previousDefault = typeof stored.defaultName === "string" ? stored.defaultName : undefined;
   const storedName = typeof stored.name === "string" ? stored.name.trim() : "";
   const name = !storedName || storedName === previousDefault ? defaultName : storedName;
+  const nodeId = typeof stored.nodeId === "string" && stored.nodeId ? stored.nodeId : randomUUID();
+  const aliases = normalizeAliases(stored.aliases);
+  if (
+    stored.nodeId === nodeId &&
+    stored.name === name &&
+    stored.defaultName === defaultName &&
+    typeof stored.updatedAt === "string" &&
+    stored.updatedAt.length > 0 &&
+    arraysEqual(stored.aliases, aliases) &&
+    factsEqual(stored.facts, facts)
+  ) {
+    return { nodeId, name, defaultName, aliases, facts, updatedAt: stored.updatedAt };
+  }
   const identity: DeviceIdentity = {
-    nodeId: typeof stored.nodeId === "string" && stored.nodeId ? stored.nodeId : randomUUID(),
+    nodeId,
     name,
     defaultName,
-    aliases: normalizeAliases(stored.aliases),
+    aliases,
     facts,
     updatedAt: new Date().toISOString()
   };
+  await mkdir(stateDir, { recursive: true });
   await writeFile(filePath, `${JSON.stringify(identity, null, 2)}\n`, { encoding: "utf8", mode: 0o600 });
   return identity;
 }

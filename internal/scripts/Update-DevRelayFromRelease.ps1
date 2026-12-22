@@ -108,6 +108,12 @@ try {
     Finish (Write-UpdateState "checked" "Latest published release found. Dry run did not fetch or modify refs." $tag $head "")
   }
 
+  $localTag = Invoke-Git @( "rev-parse", "--verify", "--quiet", "refs/tags/${tag}^{commit}" ) -AllowFailure
+  $localTagCommit = (($localTag.Output -join "").Trim())
+  if ($localTag.Code -eq 0 -and $localTagCommit -and $localTagCommit -eq $head) {
+    Finish (Write-UpdateState "current" "Already on the latest published release." $tag $head $head)
+  }
+
   try {
     Invoke-Git @( "update-ref", "-d", $TempRef ) -AllowFailure | Out-Null
     Invoke-Git @( "fetch", "--quiet", "origin", "refs/tags/${tag}:$TempRef" ) | Out-Null

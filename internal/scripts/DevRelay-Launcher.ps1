@@ -3,6 +3,7 @@ param(
   [switch]$SetupOnly,
   [switch]$NoTunnel,
   [switch]$ForceSetup,
+  [switch]$SkipBuild,
   [switch]$ResetTunnel,
   [switch]$Status,
   [string]$Profile = "devrelay",
@@ -65,12 +66,13 @@ function Get-ParentProcessId([int]$ProcessId) {
   try { return [int](Get-CimInstance Win32_Process -Filter "ProcessId=$ProcessId").ParentProcessId }
   catch { return $null }
 }
-function New-TrackedProcessRecord([string]$Role, $Process, [string]$ExecutablePath, [string[]]$CommandIncludes) {
+function New-TrackedProcessRecord([string]$Role, $Process, [string]$ExecutablePath, [string[]]$CommandIncludes, [int]$ParentPid = 0) {
   if ($null -eq $Process) { return $null }
+  $resolvedParent = if ($ParentPid -gt 0) { $ParentPid } else { Get-ParentProcessId ([int]$Process.Id) }
   return [ordered]@{
     role = $Role
     pid = [int]$Process.Id
-    parentPid = Get-ParentProcessId ([int]$Process.Id)
+    parentPid = $resolvedParent
     startedAt = Get-ProcessStartedAt $Process
     executableName = [IO.Path]::GetFileName($ExecutablePath)
     executablePath = $ExecutablePath
@@ -101,7 +103,7 @@ function Write-SessionProcessState([string]$Status) {
   } catch {}
 }
 function Set-TrackedProcess([string]$Role, $Process, [string]$ExecutablePath, [string[]]$CommandIncludes) {
-  $record = New-TrackedProcessRecord $Role $Process $ExecutablePath $CommandIncludes
+  $record = New-TrackedProcessRecord $Role $Process $ExecutablePath $CommandIncludes -ParentPid $PID
   if ($Role -eq "runtime") { $script:TrackedRuntime = $record }
   elseif ($Role -eq "tunnel") { $script:TrackedTunnel = $record }
   Write-LauncherLifecycle "$Role.start" @{ pid = $record.pid; parentPid = $record.parentPid; startedAt = $record.startedAt; executableName = $record.executableName }
@@ -122,10 +124,11 @@ function Clear-TrackedProcess([int]$ProcessId, [string]$Reason) {
 
 if ($SessionDir) {
   $current = Get-Process -Id $PID
+  $launcherParentPid = if ([string]$env:DEVRELAY_CONTROLLER_PID -match '^\d+$') { [int]$env:DEVRELAY_CONTROLLER_PID } else { Get-ParentProcessId $PID }
   $script:LauncherRecord = [ordered]@{
     role = "launcher"
     pid = [int]$PID
-    parentPid = Get-ParentProcessId $PID
+    parentPid = $launcherParentPid
     startedAt = Get-ProcessStartedAt $current
     executableName = "powershell.exe"
     executablePath = $current.Path
@@ -168,32 +171,61 @@ function Ensure-Build {
   $npm = Get-Command npm.cmd -ErrorAction SilentlyContinue
   if (-not $node -or -not $npm) { throw "Node.js 20+ and npm are required. Install Node.js, then rerun DevRelay.exe." }
 
+  $entry = Join-Path $Root "dist\src\main.js"
+  if ($SkipBuild -and -not $ForceSetup -and (Test-Path -LiteralPath $entry) -and (Test-Path -LiteralPath (Join-Path $Root "node_modules"))) {
+    return $node.Source
+  }
+
   $state = Read-JsonFile $StatePath
-  $lockHash = Get-LockHash
+  $lockPath = Join-Path $Root "package-lock.json"
+  $lockItem = if (Test-Path -LiteralPath $lockPath) { Get-Item -LiteralPath $lockPath } else { $null }
   $installedHash = [string](Get-ObjectValue $state "packageLockHash" "")
+  $installedSize = Get-ObjectValue $state "packageLockSize" $null
+  $installedMtime = Get-ObjectValue $state "packageLockMtimeMs" $null
+  $lockMtimeMs = if ($lockItem) { [Math]::Round(($lockItem.LastWriteTimeUtc - [DateTime]::new(1970, 1, 1, 0, 0, 0, [DateTimeKind]::Utc)).TotalMilliseconds, 3) } else { $null }
+  $lockUnchanged = ($null -ne $lockItem) -and (-not [string]::IsNullOrEmpty($installedHash)) -and ($installedSize -eq $lockItem.Length) -and ($installedMtime -eq $lockMtimeMs)
+  $lockHash = if ($lockUnchanged) { $installedHash } else { Get-LockHash }
   $nodeModules = Join-Path $Root "node_modules"
+  $changed = $false
   if ($ForceSetup -or -not (Test-Path $nodeModules) -or $installedHash -ne $lockHash) {
     Write-Step "Installing npm dependencies..."
     Invoke-Checked $npm.Source @("ci")
+    $changed = $true
   } else { Write-Step "npm dependencies are already installed." }
 
   if ($ForceSetup -or (Build-Is-Stale)) {
     Write-Step "Building DevRelay..."
     Invoke-Checked $npm.Source @("run", "build")
+    $changed = $true
   } else { Write-Step "Build is already current." }
 
-  Write-JsonFile $StatePath ([ordered]@{ packageLockHash = $lockHash; lastPreparedAt = (Get-Date).ToUniversalTime().ToString("o") })
+  if ($changed -or -not $lockUnchanged -or $installedHash -ne $lockHash) {
+    $nextState = [ordered]@{ packageLockHash = $lockHash; lastPreparedAt = (Get-Date).ToUniversalTime().ToString("o") }
+    if ($lockItem) {
+      $nextState.packageLockSize = $lockItem.Length
+      $nextState.packageLockMtimeMs = $lockMtimeMs
+    }
+    Write-JsonFile $StatePath $nextState
+  }
   return $node.Source
 }
-function Test-LocalPort([int]$TestPort, [int]$TimeoutMs = 500) {
-  $client = New-Object Net.Sockets.TcpClient
+function Test-LocalPort([int]$TestPort, [int]$TimeoutMs = 200) {
   try {
-    $async = $client.BeginConnect($HostAddress, $TestPort, $null, $null)
-    if (-not $async.AsyncWaitHandle.WaitOne($TimeoutMs)) { return $false }
-    $client.EndConnect($async)
-    return $client.Connected
-  } catch { return $false }
-  finally { $client.Close() }
+    $listeners = [Net.NetworkInformation.IPGlobalProperties]::GetIPGlobalProperties().GetActiveTcpListeners()
+    foreach ($endpoint in $listeners) {
+      if ($endpoint.Port -eq $TestPort) { return $true }
+    }
+    return $false
+  } catch {
+    $client = New-Object Net.Sockets.TcpClient
+    try {
+      $async = $client.BeginConnect($HostAddress, $TestPort, $null, $null)
+      if (-not $async.AsyncWaitHandle.WaitOne($TimeoutMs)) { return $false }
+      $client.EndConnect($async)
+      return $client.Connected
+    } catch { return $false }
+    finally { $client.Close() }
+  }
 }
 function Stop-ProcessTree($Process) {
   if ($null -eq $Process) { return }
@@ -210,10 +242,11 @@ function Start-DevRelay([string]$NodeExe) {
   Write-Step "Starting DevRelay HTTP MCP at $McpUrl..."
   $process = Start-Process -FilePath $NodeExe -ArgumentList @($entry, "--http", "--host", $HostAddress, "--port", [string]$Port) -WorkingDirectory $Root -NoNewWindow -PassThru
   Set-TrackedProcess "runtime" $process $NodeExe @($entry, "--http", "--host", $HostAddress, "--port", [string]$Port) | Out-Null
-  for ($i = 0; $i -lt 40; $i++) {
-    Start-Sleep -Milliseconds 250
+  $deadline = [DateTime]::UtcNow.AddSeconds(10)
+  while ([DateTime]::UtcNow -lt $deadline) {
     if ($process.HasExited) { Write-LauncherLifecycle "runtime.exit" @{ pid = $process.Id; exitCode = $process.ExitCode; phase = "startup" }; Write-SessionProcessState "runtime-exited"; throw "DevRelay exited during startup with code $($process.ExitCode)." }
     if (Test-LocalPort $Port) { Write-Step "DevRelay is ready."; return $process }
+    Start-Sleep -Milliseconds 30
   }
   Stop-ProcessTree $process
   throw "DevRelay did not become ready on $McpUrl."
@@ -292,8 +325,8 @@ function Start-CloudflareNamed([string]$Exe, $Settings) {
   $arguments = @("tunnel", "--config", [string]$Settings.configPath, "--loglevel", "info", "--logfile", $logPath, "run", [string]$Settings.tunnelName)
   $process = Start-Process -FilePath $Exe -ArgumentList $arguments -WorkingDirectory $Root -NoNewWindow -PassThru
   Set-TrackedProcess "tunnel" $process $Exe @("tunnel", $logPath, [string]$Settings.tunnelName) | Out-Null
-  for ($i = 0; $i -lt 80; $i++) {
-    Start-Sleep -Milliseconds 250
+  $deadline = [DateTime]::UtcNow.AddSeconds(20)
+  while ([DateTime]::UtcNow -lt $deadline) {
     if ($process.HasExited) {
       $details = if (Test-Path $logPath) { Get-Content -Raw $logPath } else { "" }
       Write-LauncherLifecycle "tunnel.exit" @{ pid = $process.Id; exitCode = $process.ExitCode; provider = "cloudflare"; phase = "startup" }
@@ -301,6 +334,7 @@ function Start-CloudflareNamed([string]$Exe, $Settings) {
       throw "cloudflared exited during startup with code $($process.ExitCode). $details"
     }
     if ((Test-Path $logPath) -and ((Get-Content -Raw $logPath) -match 'Registered tunnel connection')) { return $process }
+    Start-Sleep -Milliseconds 30
   }
   Stop-ProcessTree $process
   throw "Cloudflare custom hostname did not become ready within 20 seconds."
@@ -315,13 +349,14 @@ function Start-CloudflareQuick([string]$Exe) {
   Write-Step "Creating Cloudflare temporary URL..."
   $process = Start-Process -FilePath $Exe -ArgumentList @("tunnel", "--url", "http://${HostAddress}:$Port", "--loglevel", "info", "--logfile", $logPath) -WorkingDirectory $Root -RedirectStandardOutput $stdoutPath -RedirectStandardError $stderrPath -PassThru -WindowStyle Hidden
   Set-TrackedProcess "tunnel" $process $Exe @("tunnel", "--url", "http://${HostAddress}:$Port", $logPath) | Out-Null
-  for ($i = 0; $i -lt 80; $i++) {
-    Start-Sleep -Milliseconds 250
+  $deadline = [DateTime]::UtcNow.AddSeconds(20)
+  while ([DateTime]::UtcNow -lt $deadline) {
     if ($process.HasExited) { Write-LauncherLifecycle "tunnel.exit" @{ pid = $process.Id; exitCode = $process.ExitCode; provider = "cloudflare-quick"; phase = "startup" }; Write-SessionProcessState "tunnel-exited"; throw "cloudflared temporary URL exited during startup with code $($process.ExitCode)." }
     $text = ""
     foreach ($path in @($logPath,$stdoutPath,$stderrPath)) { if (Test-Path $path) { $text += "`n" + (Get-Content -Raw $path) } }
     $match = [regex]::Match($text, 'https://[a-zA-Z0-9-]+\.trycloudflare\.com')
     if ($match.Success) { return [pscustomobject]@{ Process = $process; PublicMcpUrl = ($match.Value.TrimEnd('/') + "/mcp") } }
+    Start-Sleep -Milliseconds 30
   }
   Stop-ProcessTree $process
   throw "Cloudflare temporary URL did not provide a public URL within 20 seconds."

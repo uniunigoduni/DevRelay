@@ -21,12 +21,14 @@ export async function loadImageContents(paths: string[] | undefined, baseDir: st
   if (!paths?.length) return [];
   if (paths.length > MAX_IMAGES) throw new Error(`At most ${MAX_IMAGES} images can be returned per call.`);
 
-  const output: ImageContent[] = [];
-  for (const requested of paths) {
+  const specs = paths.map((requested) => {
     const resolved = path.isAbsolute(requested) ? requested : path.resolve(baseDir, requested);
     const mimeType = MIME_BY_EXTENSION[path.extname(resolved).toLowerCase()];
     if (!mimeType) throw new Error(`Unsupported image type: ${requested}`);
+    return { requested, resolved, mimeType };
+  });
 
+  return await Promise.all(specs.map(async ({ requested, resolved, mimeType }) => {
     const info = await stat(resolved);
     if (!info.isFile()) throw new Error(`Image path is not a file: ${requested}`);
     if (info.size > MAX_IMAGE_BYTES) {
@@ -34,7 +36,6 @@ export async function loadImageContents(paths: string[] | undefined, baseDir: st
     }
 
     const data = await readFile(resolved);
-    output.push({ type: "image", data: data.toString("base64"), mimeType });
-  }
-  return output;
+    return { type: "image" as const, data: data.toString("base64"), mimeType };
+  }));
 }

@@ -1,11 +1,6 @@
 #!/usr/bin/env node
 import path from "node:path";
-import { serveStdio } from "@modelcontextprotocol/server/stdio";
-import { serveHttp, type HttpServerHandle } from "./http-server.js";
-import { createDevRelayServer } from "./mcp-server.js";
-import { ProcessManager } from "./process-manager.js";
-import { loadDeviceIdentity } from "./device-identity.js";
-import { loadLocalInstructions, localInstructionTargets } from "./local-instructions.js";
+import type { HttpServerHandle } from "./http-server.js";
 import { VERSION } from "./version.js";
 
 type Transport = "stdio" | "http";
@@ -71,33 +66,55 @@ async function main(): Promise<void> {
   if (!options) return;
 
   const stateDir = process.env.DEVRELAY_STATE_DIR?.trim() || path.resolve(process.cwd(), ".devrelay");
-  const manager = new ProcessManager();
-  const identity = await loadDeviceIdentity(stateDir);
-  const localInstructions = await loadLocalInstructions(stateDir);
-  const localTargets = localInstructionTargets(localInstructions);
+  const identityPromise = import("./device-identity.js").then(({ loadDeviceIdentity }) => loadDeviceIdentity(stateDir));
+  const localInstructionsPromise = import("./local-instructions.js").then(async ({ loadLocalInstructions, localInstructionTargets }) => {
+    const localInstructions = await loadLocalInstructions(stateDir);
+    return { localInstructions, localTargets: localInstructionTargets(localInstructions) };
+  });
+
   let httpHandle: HttpServerHandle | undefined;
   let shuttingDown = false;
 
-  const shutdown = async (signal: string) => {
-    if (shuttingDown) return;
-    shuttingDown = true;
-    console.error(`[DevRelay] shutting down (${signal})`);
-    await manager.stopAll(true);
-    if (httpHandle) await httpHandle.close();
-    process.exit(0);
+  const setupShutdown = (manager: { stopAll(force?: boolean): Promise<void> }) => {
+    const shutdown = async (signal: string) => {
+      if (shuttingDown) return;
+      shuttingDown = true;
+      console.error(`[DevRelay] shutting down (${signal})`);
+      await manager.stopAll(true);
+      if (httpHandle) await httpHandle.close();
+      process.exit(0);
+    };
+
+    process.once("SIGINT", () => void shutdown("SIGINT"));
+    process.once("SIGTERM", () => void shutdown("SIGTERM"));
   };
 
-  process.once("SIGINT", () => void shutdown("SIGINT"));
-  process.once("SIGTERM", () => void shutdown("SIGTERM"));
-
-  console.error(`[DevRelay] device ${identity.name} (${identity.defaultName}) node=${identity.nodeId}`);
-  if (localTargets.length) console.error(`[DevRelay] local instructions loaded for: ${localTargets.join(", ")}`);
-
   if (options.transport === "http") {
+    const [{ serveHttp }, { ProcessManager }, identity, { localInstructions, localTargets }] = await Promise.all([
+      import("./http-server.js"),
+      import("./process-manager.js"),
+      identityPromise,
+      localInstructionsPromise
+    ]);
+    const manager = new ProcessManager();
+    setupShutdown(manager);
+    console.error(`[DevRelay] device ${identity.name} (${identity.defaultName}) node=${identity.nodeId}`);
+    if (localTargets.length) console.error(`[DevRelay] local instructions loaded for: ${localTargets.join(", ")}`);
     httpHandle = await serveHttp(manager, identity, options.host, options.port, localInstructions);
     return;
   }
 
+  const [{ serveStdio }, { createDevRelayServer }, { ProcessManager }, identity, { localInstructions, localTargets }] = await Promise.all([
+    import("@modelcontextprotocol/server/stdio"),
+    import("./mcp-server.js"),
+    import("./process-manager.js"),
+    identityPromise,
+    localInstructionsPromise
+  ]);
+  const manager = new ProcessManager();
+  setupShutdown(manager);
+  console.error(`[DevRelay] device ${identity.name} (${identity.defaultName}) node=${identity.nodeId}`);
+  if (localTargets.length) console.error(`[DevRelay] local instructions loaded for: ${localTargets.join(", ")}`);
   void serveStdio(() => createDevRelayServer(manager, identity, { localInstructions }));
   console.error("[DevRelay] MCP serving over stdio");
 }

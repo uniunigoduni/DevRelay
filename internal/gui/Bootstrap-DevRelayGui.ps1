@@ -425,8 +425,24 @@ function Get-MissingRequiredFiles {
   return $missing
 }
 
+function Test-LocalPortListening([int]$Port) {
+  try {
+    $listeners = [Net.NetworkInformation.IPGlobalProperties]::GetIPGlobalProperties().GetActiveTcpListeners()
+    foreach ($endpoint in $listeners) {
+      if ($endpoint.Port -eq $Port) { return $true }
+    }
+    return $false
+  } catch {
+    return $true
+  }
+}
+
 function Test-LocalHttpOk([string]$Url) {
   try {
+    $uri = [Uri]$Url
+    if ($uri.Port -gt 0 -and -not (Test-LocalPortListening $uri.Port)) {
+      return $false
+    }
     $response = Invoke-WebRequest -UseBasicParsing -Uri $Url -TimeoutSec 1
     return ($response.StatusCode -eq 200)
   } catch {
@@ -628,7 +644,7 @@ try {
     }
     $guiProc.Refresh()
     if ($guiProc.HasExited) { break }
-    Start-Sleep -Milliseconds 250
+    Start-Sleep -Milliseconds 50
   }
 
   if ($guiReady) {

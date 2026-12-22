@@ -110,27 +110,45 @@ function escapeHtml(value) {
   })[char]);
 }
 
+const timeFormatter = new Intl.DateTimeFormat("ja-JP", {
+  hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false
+});
+
 function timeLabel(iso) {
   try {
-    return new Intl.DateTimeFormat("ja-JP", {
-      hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false
-    }).format(new Date(iso));
+    return timeFormatter.format(new Date(iso));
   } catch { return "--:--:--"; }
 }
 function nearBottom(element) {
   return element.scrollHeight - element.scrollTop - element.clientHeight < 40;
 }
 
-function renderLog(element, entries, emptyText) {
+const logRenderState = new WeakMap();
+
+function formatLogEntryHtml(entry) {
+  const level = entry.level === "error" ? " error" : entry.level === "warn" ? " warn" : "";
+  return `<div class="log-line${level}"><span class="log-time">${timeLabel(entry.at)}</span>${escapeHtml(entry.text)}</div>`;
+}
+
+function renderLog(element, entries, emptyText, revision) {
   const keepBottom = nearBottom(element);
   if (!entries.length) {
     element.innerHTML = `<div class="empty-state">${escapeHtml(emptyText)}</div>`;
+    logRenderState.set(element, { revision, count: 0 });
     return;
   }
-  element.innerHTML = entries.map((entry) => {
-    const level = entry.level === "error" ? " error" : entry.level === "warn" ? " warn" : "";
-    return `<div class="log-line${level}"><span class="log-time">${timeLabel(entry.at)}</span>${escapeHtml(entry.text)}</div>`;
-  }).join("");
+  const prev = logRenderState.get(element);
+  const delta = prev && prev.count > 0 && revision > prev.revision ? revision - prev.revision : -1;
+  if (delta > 0 && delta < entries.length) {
+    const appended = entries.slice(entries.length - delta);
+    element.insertAdjacentHTML("beforeend", appended.map(formatLogEntryHtml).join(""));
+    while (element.childElementCount > entries.length) {
+      element.firstElementChild?.remove();
+    }
+  } else {
+    element.innerHTML = entries.map(formatLogEntryHtml).join("");
+  }
+  logRenderState.set(element, { revision, count: entries.length });
   if (keepBottom) element.scrollTop = element.scrollHeight;
 }
 
@@ -210,12 +228,12 @@ function render(state) {
     oauthMessage.classList.remove("error");
   }
 
-  if (state.aiLogRevision !== lastAiRevision) {
-    renderLog(aiLog, state.aiLogs, "No commands yet.");
+  if (state.aiLogRevision !== lastAiRevision && Array.isArray(state.aiLogs)) {
+    renderLog(aiLog, state.aiLogs, "No commands yet.", state.aiLogRevision);
     lastAiRevision = state.aiLogRevision;
   }
-  if (state.pluginLogRevision !== lastPluginRevision) {
-    renderLog(pluginLog, state.pluginLogs, "Waiting for server output.");
+  if (state.pluginLogRevision !== lastPluginRevision && Array.isArray(state.pluginLogs)) {
+    renderLog(pluginLog, state.pluginLogs, "Waiting for server output.", state.pluginLogRevision);
     lastPluginRevision = state.pluginLogRevision;
   }
 }
@@ -231,7 +249,12 @@ async function api(path, options = {}) {
   return value;
 }
 async function refresh() {
-  try { render(await api("/api/state")); } catch {}
+  try {
+    const query = lastAiRevision >= 0 || lastPluginRevision >= 0
+      ? `?aiRev=${lastAiRevision}&pluginRev=${lastPluginRevision}`
+      : "";
+    render(await api(`/api/state${query}`));
+  } catch {}
 }
 
 async function decideOAuth(approve) {
