@@ -101,8 +101,13 @@ int main(int argc, char **argv) {
 
   XSetWindowAttributes attrs;
   memset(&attrs, 0, sizeof(attrs));
-  attrs.background_pixel = 0x111827UL;
-  attrs.border_pixel = 0x334155UL;
+  int dark = (argc > 3 && strcmp(argv[3], "dark") == 0);
+  unsigned long bg_pixel = dark ? 0x000000UL : 0xffffffUL;
+  unsigned long border_pixel = dark ? 0x3a3a3aUL : 0xd4d4d4UL;
+  unsigned long text_pixel = dark ? 0xd6d6d6UL : 0x2b2b2bUL;
+  unsigned long muted_pixel = dark ? 0x8a8a8aUL : 0x707070UL;
+  attrs.background_pixel = bg_pixel;
+  attrs.border_pixel = border_pixel;
   attrs.event_mask = 1L << 15; /* ExposureMask */
   attrs.override_redirect = 1;
 
