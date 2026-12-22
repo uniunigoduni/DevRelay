@@ -9,7 +9,13 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
+const repoRoot = path.resolve(here, "../../..");
+const launcherExeSource = path.join(repoRoot, "DevRelay.exe");
 const bootstrapSource = path.resolve(here, "../Bootstrap-DevRelayGui.ps1");
+const windowsBootstrapSource = path.resolve(here, "../windows-bootstrap.mjs");
+const prepareSource = path.resolve(here, "../prepare.mjs");
+const releaseUpdateSource = path.resolve(here, "../release-update.mjs");
+const setupStateSource = path.resolve(here, "./setup-state.mjs");
 const isWin = process.platform === "win32";
 
 function run(file, args, env = {}) {
@@ -354,6 +360,176 @@ test("devrelay-gui.mjs early exit shows error dialog with startup stderr", { ski
     assert.match(dialogs[0].message, /exited before its window became ready \(exit code 1\)/i);
     assert.match(dialogs[0].message, /ERR_MODULE_NOT_FOUND missing-dep/i);
     assert.match(log, /ERR_MODULE_NOT_FOUND missing-dep/i);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+async function createFastPathCheckout(dir, {
+  guiPort,
+  includeDistEntry = true,
+  includeDependencies = true,
+  bootstrapPsSentinel = false
+} = {}) {
+  await copyFile(launcherExeSource, path.join(dir, "DevRelay.exe"));
+  const internal = path.join(dir, "internal");
+  await mkdir(path.join(internal, "gui", "setup"), { recursive: true });
+  await mkdir(path.join(internal, "scripts"), { recursive: true });
+  await mkdir(path.join(internal, ".devrelay"), { recursive: true });
+
+  await Promise.all([
+    bootstrapPsSentinel
+      ? writeFile(path.join(internal, "gui", "Bootstrap-DevRelayGui.ps1"), "Write-Error 'UNEXPECTED_PS_FALLBACK'; exit 99\r\n", "utf8")
+      : copyFile(bootstrapSource, path.join(internal, "gui", "Bootstrap-DevRelayGui.ps1")),
+    copyFile(windowsBootstrapSource, path.join(internal, "gui", "windows-bootstrap.mjs")),
+    copyFile(prepareSource, path.join(internal, "gui", "prepare.mjs")),
+    copyFile(releaseUpdateSource, path.join(internal, "gui", "release-update.mjs")),
+    copyFile(setupStateSource, path.join(internal, "gui", "setup", "setup-state.mjs")),
+    writeFile(path.join(internal, "scripts", "DevRelay-Launcher.ps1"), "exit 0\r\n", "utf8"),
+    writeFile(path.join(internal, "gui", "setup", "setup-wizard.mjs"), "process.exit(0);\n", "utf8"),
+    writeFile(path.join(internal, "gui", "electron-host.cjs"), "// stub\n", "utf8"),
+    writeFile(path.join(internal, "package.json"), JSON.stringify({ name: "devrelay-test", dependencies: { electron: "^0.0.0" } }), "utf8"),
+    writeFile(path.join(internal, "tsconfig.json"), "{}\n", "utf8"),
+    writeFile(path.join(internal, "package-lock.json"), "{}\n", "utf8"),
+    writeFile(
+      path.join(internal, ".devrelay", "setup.json"),
+      JSON.stringify({ version: 1, completed: true, connection: { kind: "openai-secure-tunnel" } }),
+      "utf8"
+    )
+  ]);
+
+  const guiStub = `
+import http from "node:http";
+const port = ${Number(guiPort || 0)};
+const server = http.createServer((req, res) => {
+  if (req.url === "/api/state") { res.writeHead(200, { "content-type": "application/json" }); res.end("{}"); return; }
+  if (req.url === "/shutdown") { res.writeHead(200, { connection: "close" }); res.end("bye", () => process.exit(0)); return; }
+  res.writeHead(404); res.end();
+});
+server.listen(port, "127.0.0.1");
+setTimeout(() => process.exit(0), 5000).unref();
+`;
+  await writeFile(path.join(internal, "gui", "devrelay-gui.mjs"), guiStub, "utf8");
+
+  if (includeDistEntry) {
+    const entry = path.join(internal, "dist", "src", "main.js");
+    await mkdir(path.dirname(entry), { recursive: true });
+    await writeFile(entry, "// built\n", "utf8");
+  }
+
+  if (includeDependencies) {
+    const electronDir = path.join(internal, "node_modules", "electron");
+    const fakeElectronBin = path.join(electronDir, "dist", "electron.exe");
+    await mkdir(path.dirname(fakeElectronBin), { recursive: true });
+    await writeFile(fakeElectronBin, "stub", "utf8");
+    await writeFile(path.join(electronDir, "package.json"), JSON.stringify({ name: "electron", main: "index.js" }), "utf8");
+    await writeFile(path.join(electronDir, "index.js"), "const path = require('node:path'); module.exports = path.join(__dirname, 'dist', 'electron.exe');\n", "utf8");
+  }
+
+  return {
+    exePath: path.join(dir, "DevRelay.exe"),
+    internal,
+    launcherLog: path.join(internal, ".devrelay", "launcher.log"),
+    dialogLog: path.join(dir, "dialogs.ndjson")
+  };
+}
+
+test("DevRelay.exe uses Node fast-path without spawning PowerShell on warm startup", { skip: !isWin }, async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), "devrelay-fastpath-warm-"));
+  const guiPort = await getFreePort();
+  const setupPort = await getFreePort();
+  try {
+    const checkout = await createFastPathCheckout(dir, { guiPort, bootstrapPsSentinel: true });
+    const result = await run(checkout.exePath, [], {
+      DEVRELAY_BOOTSTRAP_NO_DIALOG: "1",
+      DEVRELAY_BOOTSTRAP_DIALOG_LOG: checkout.dialogLog,
+      DEVRELAY_BOOTSTRAP_SKIP_PATH_REFRESH: "1",
+      DEVRELAY_BOOTSTRAP_GUI_PORT: String(guiPort),
+      DEVRELAY_BOOTSTRAP_SETUP_PORT: String(setupPort)
+    });
+    assert.equal(result.code, 0, result.stdout + result.stderr);
+    const log = await readFile(checkout.launcherLog, "utf8");
+    assert.match(log, /Node fast-path/);
+    assert.match(log, new RegExp(`ready on 127\\.0\\.0\\.1:${guiPort}`));
+  } finally {
+    await fetch(`http://127.0.0.1:${guiPort}/shutdown`).catch(() => {});
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
+});
+
+test("DevRelay.exe fast-path reports already running GUI without spawning PowerShell", { skip: !isWin }, async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), "devrelay-fastpath-running-"));
+  const server = await startStubServer("/api/state");
+  const setupPort = await getFreePort();
+  try {
+    const checkout = await createFastPathCheckout(dir, { guiPort: server.port, bootstrapPsSentinel: true });
+    const result = await run(checkout.exePath, [], {
+      DEVRELAY_BOOTSTRAP_NO_DIALOG: "1",
+      DEVRELAY_BOOTSTRAP_DIALOG_LOG: checkout.dialogLog,
+      DEVRELAY_BOOTSTRAP_SKIP_PATH_REFRESH: "1",
+      DEVRELAY_BOOTSTRAP_GUI_PORT: String(server.port),
+      DEVRELAY_BOOTSTRAP_SETUP_PORT: String(setupPort)
+    });
+    assert.equal(result.code, 0);
+    const dialogLines = (await readFile(checkout.dialogLog, "utf8")).trim().split(/\r?\n/).filter(Boolean);
+    assert.equal(dialogLines.length, 1);
+    const dialog = JSON.parse(dialogLines[0]);
+    assert.equal(dialog.icon, "Information");
+    assert.match(dialog.message, new RegExp(`DevRelay is already running on 127\\.0\\.0\\.1:${server.port}`));
+  } finally {
+    await server.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("DevRelay.exe falls back to PowerShell bootstrap when node.exe is missing", { skip: !isWin }, async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), "devrelay-fastpath-nonode-"));
+  const emptyBin = path.join(dir, "empty-bin");
+  await mkdir(emptyBin, { recursive: true });
+  const guiPort = await getFreePort();
+  const setupPort = await getFreePort();
+  try {
+    const checkout = await createFastPathCheckout(dir, { guiPort });
+    const result = await run(checkout.exePath, [], {
+      PATH: emptyBin,
+      Path: emptyBin,
+      DEVRELAY_BOOTSTRAP_NO_DIALOG: "1",
+      DEVRELAY_BOOTSTRAP_DIALOG_LOG: checkout.dialogLog,
+      DEVRELAY_BOOTSTRAP_SKIP_PATH_REFRESH: "1",
+      DEVRELAY_BOOTSTRAP_GUI_PORT: String(guiPort),
+      DEVRELAY_BOOTSTRAP_SETUP_PORT: String(setupPort)
+    });
+    assert.equal(result.code, 0);
+    const dialogLines = (await readFile(checkout.dialogLog, "utf8")).trim().split(/\r?\n/).filter(Boolean);
+    assert.equal(dialogLines.length, 1);
+    const dialog = JSON.parse(dialogLines[0]);
+    assert.match(dialog.title, /Missing Dependency/i);
+    assert.match(dialog.message, /Node\.js 20 or newer was not found/i);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("DevRelay.exe falls back to PowerShell bootstrap when runtime dependencies are damaged", { skip: !isWin }, async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), "devrelay-fastpath-damaged-"));
+  const guiPort = await getFreePort();
+  const setupPort = await getFreePort();
+  try {
+    const checkout = await createFastPathCheckout(dir, { guiPort, includeDistEntry: false, includeDependencies: false });
+    const result = await run(checkout.exePath, [], {
+      DEVRELAY_BOOTSTRAP_NO_DIALOG: "1",
+      DEVRELAY_BOOTSTRAP_DIALOG_LOG: checkout.dialogLog,
+      DEVRELAY_BOOTSTRAP_SKIP_PATH_REFRESH: "1",
+      DEVRELAY_BOOTSTRAP_GUI_PORT: String(guiPort),
+      DEVRELAY_BOOTSTRAP_SETUP_PORT: String(setupPort)
+    });
+    assert.equal(result.code, 0);
+    const dialogLines = (await readFile(checkout.dialogLog, "utf8")).trim().split(/\r?\n/).filter(Boolean);
+    assert.equal(dialogLines.length, 1);
+    const dialog = JSON.parse(dialogLines[0]);
+    assert.match(dialog.title, /Damaged Dependencies/i);
+    assert.match(dialog.message, /dist\\src\\main\.js/i);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Reflection;
@@ -17,6 +18,10 @@ using System.Threading;
 internal static class Program
 {
     private const int DialogHandledExitCode = 20;
+    private const int FallbackToPowerShellExitCode = 21;
+    private const int AlreadyRunningGuiExitCode = 22;
+    private const int AlreadyRunningSetupExitCode = 23;
+    private const string BootstrapMutexName = "Local\\DevRelayGuiBootstrap";
     private const string AppUserModelId = "DevRelay.Desktop";
     private static readonly PropertyKey AppIdKey = new PropertyKey(
         new Guid("9F4C2855-9F79-4B39-A8D0-E1D42DE1D5F3"), 5);
@@ -40,7 +45,7 @@ internal static class Program
         try
         {
             SetCurrentProcessExplicitAppUserModelID(AppUserModelId);
-            if (!String.Equals(Environment.GetEnvironmentVariable("DEVRELAY_BOOTSTRAP_SKIP_SPLASH"), "1", StringComparison.Ordinal))
+            if (!String.Equals(Environment.GetEnvironmentVariable("DEVRELAY_BOOTSTRAP_SKIP_SPLASH"), "1", StringComparison.Ordinal) && !String.Equals(Environment.GetEnvironmentVariable("DEVRELAY_BOOTSTRAP_NO_DIALOG"), "1", StringComparison.Ordinal))
             {
                 splash = NativeSplash.Start(splashCloseFile, 25000);
             }
@@ -56,6 +61,13 @@ internal static class Program
 
             string executable = Process.GetCurrentProcess().MainModule.FileName;
             TryEnsureStartMenuShortcut(executable, root);
+
+            int fastPathResult = TryRunNodeFastPath(root, splash, splashCloseFile);
+            if (fastPathResult != FallbackToPowerShellExitCode)
+            {
+                TryDeleteFile(splashCloseFile);
+                return fastPathResult;
+            }
 
             string powershellExe = ResolvePowerShellExecutable();
             if (powershellExe == null)
@@ -150,6 +162,162 @@ internal static class Program
         }
     }
 
+    private static int TryRunNodeFastPath(string root, NativeSplash splash, string splashCloseFile)
+    {
+        string nodeBootstrap = Path.Combine(root, "internal", "gui", "windows-bootstrap.mjs");
+        if (!File.Exists(nodeBootstrap)) return FallbackToPowerShellExitCode;
+
+        string refreshedPath = BuildRefreshedPath();
+        string nodeExe = ResolveNodeExecutable(refreshedPath);
+        if (nodeExe == null) return FallbackToPowerShellExitCode;
+
+        Mutex mutex = null;
+        bool ownsMutex = false;
+        try
+        {
+            mutex = new Mutex(false, BootstrapMutexName);
+            try
+            {
+                ownsMutex = mutex.WaitOne(0);
+            }
+            catch (AbandonedMutexException)
+            {
+                ownsMutex = true;
+            }
+            if (!ownsMutex)
+            {
+                if (splash != null) splash.CloseImmediate();
+                return 0;
+            }
+
+            ProcessStartInfo startInfo = new ProcessStartInfo();
+            startInfo.FileName = nodeExe;
+            startInfo.Arguments = "\"" + nodeBootstrap + "\"";
+            startInfo.WorkingDirectory = Path.Combine(root, "internal");
+            startInfo.UseShellExecute = false;
+            startInfo.CreateNoWindow = true;
+            startInfo.WindowStyle = ProcessWindowStyle.Hidden;
+            startInfo.EnvironmentVariables["PATH"] = refreshedPath;
+            startInfo.EnvironmentVariables["DEVRELAY_SPLASH_CLOSE_FILE"] = splashCloseFile;
+
+            using (Process process = Process.Start(startInfo))
+            {
+                if (process == null) return FallbackToPowerShellExitCode;
+                process.WaitForExit();
+                int exitCode = process.ExitCode;
+                if (exitCode == 0)
+                {
+                    if (splash != null) splash.WaitForSignalOrTimeout(10000);
+                    return 0;
+                }
+                if (exitCode == DialogHandledExitCode)
+                {
+                    if (splash != null) splash.CloseImmediate();
+                    return 0;
+                }
+                if (exitCode == AlreadyRunningGuiExitCode || exitCode == AlreadyRunningSetupExitCode)
+                {
+                    if (splash != null) splash.CloseImmediate();
+                    ShowAlreadyRunning(root, exitCode == AlreadyRunningSetupExitCode);
+                    return 0;
+                }
+                return FallbackToPowerShellExitCode;
+            }
+        }
+        catch
+        {
+            return FallbackToPowerShellExitCode;
+        }
+        finally
+        {
+            if (mutex != null)
+            {
+                if (ownsMutex)
+                {
+                    try { mutex.ReleaseMutex(); } catch { }
+                }
+                mutex.Dispose();
+            }
+        }
+    }
+
+    private static string BuildRefreshedPath()
+    {
+        string currentPath = Environment.GetEnvironmentVariable("PATH") ?? String.Empty;
+        if (String.Equals(Environment.GetEnvironmentVariable("DEVRELAY_BOOTSTRAP_SKIP_PATH_REFRESH"), "1", StringComparison.Ordinal))
+        {
+            return currentPath;
+        }
+
+        List<string> segments = new List<string>();
+        HashSet<string> seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        string pf = Environment.GetEnvironmentVariable("ProgramFiles");
+        string pf86 = Environment.GetEnvironmentVariable("ProgramFiles(x86)");
+        string localAppData = Environment.GetEnvironmentVariable("LOCALAPPDATA");
+        string[] sources = new string[]
+        {
+            Environment.GetEnvironmentVariable("Path", EnvironmentVariableTarget.Machine),
+            Environment.GetEnvironmentVariable("Path", EnvironmentVariableTarget.User),
+            currentPath,
+            !String.IsNullOrEmpty(pf) ? Path.Combine(pf, "nodejs") : null,
+            !String.IsNullOrEmpty(pf86) ? Path.Combine(pf86, "nodejs") : null,
+            !String.IsNullOrEmpty(localAppData) ? Path.Combine(localAppData, "Programs", "nodejs") : null
+        };
+
+        foreach (string source in sources)
+        {
+            if (String.IsNullOrEmpty(source)) continue;
+            foreach (string rawPart in source.Split(';'))
+            {
+                string part = rawPart.Trim();
+                if (part.Length == 0) continue;
+                if (seen.Add(part)) segments.Add(part);
+            }
+        }
+        return String.Join(";", segments.ToArray());
+    }
+
+    private static string ResolveNodeExecutable(string pathEnv)
+    {
+        if (String.IsNullOrEmpty(pathEnv)) return null;
+        foreach (string rawDir in pathEnv.Split(';'))
+        {
+            string dir = rawDir.Trim();
+            if (dir.Length == 0) continue;
+            try
+            {
+                string candidate = Path.Combine(dir, "node.exe");
+                if (File.Exists(candidate)) return candidate;
+            }
+            catch { }
+        }
+        return null;
+    }
+
+    private static void ShowAlreadyRunning(string root, bool isSetup)
+    {
+        string portEnv = Environment.GetEnvironmentVariable(isSetup ? "DEVRELAY_BOOTSTRAP_SETUP_PORT" : "DEVRELAY_BOOTSTRAP_GUI_PORT");
+        int port;
+        if (!int.TryParse(portEnv, out port) || port <= 0)
+        {
+            port = isSetup ? 7319 : 7318;
+        }
+        string headline = isSetup
+            ? "DevRelay Connection Setup is already running on 127.0.0.1:" + port + "."
+            : "DevRelay is already running on 127.0.0.1:" + port + ".";
+        string logPath = GetLogPath(root);
+        if (!File.Exists(logPath))
+        {
+            string fallback = Path.Combine(Path.GetTempPath(), "devrelay-launcher.log");
+            if (File.Exists(fallback)) logPath = fallback;
+        }
+        string message = headline + "\r\n\r\n" +
+            "If you do not see the window, it may be minimized, on another desktop, or running in another session (such as a background or SSH session). Close the existing DevRelay process and try again.\r\n\r\n" +
+            "Log: " + logPath;
+        MessageBoxW(IntPtr.Zero, message, "DevRelay", 0x00000040u | 0x00010000u | 0x00040000u);
+    }
+
     private static string ResolvePowerShellExecutable()
     {
         string windir = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
@@ -230,6 +398,10 @@ internal static class Program
 
     private static void TryEnsureStartMenuShortcut(string executable, string root)
     {
+        if (String.Equals(Environment.GetEnvironmentVariable("DEVRELAY_BOOTSTRAP_NO_DIALOG"), "1", StringComparison.Ordinal))
+        {
+            return;
+        }
         object shellLinkObject = null;
         PropVariant appId = new PropVariant();
         try

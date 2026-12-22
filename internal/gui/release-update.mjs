@@ -32,10 +32,15 @@ function gitEnv() {
   return env;
 }
 
-// No terminal (detached, stdin ignored), so neither git nor ssh can wait for input; a stuck command is stopped.
+// No terminal (detached on POSIX, hidden on Windows), so neither git nor ssh can wait for input; a stuck command is stopped.
 function run(file, args, { env, timeoutMs, allowFailure = false, label = [file, ...args].join(" ") }) {
   return new Promise((resolve, reject) => {
-    const child = spawn(file, args, { env, stdio: ["ignore", "pipe", "pipe"], detached: true });
+    const child = spawn(file, args, {
+      env,
+      stdio: ["ignore", "pipe", "pipe"],
+      detached: process.platform !== "win32",
+      windowsHide: true
+    });
     let stdout = "";
     let stderr = "";
     let timedOut = false;
