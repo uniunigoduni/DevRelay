@@ -44,7 +44,11 @@ start_startup_splash() {
     return 0
   fi
   if [ -x "$SPLASH_BIN" ]; then
-    ( trap "" HUP; exec "$SPLASH_BIN" "$DEVRELAY_SPLASH_CLOSE_FILE" 25 >/dev/null 2>&1 </dev/null ) &
+    splash_theme="light"
+    if [ -f "$state/gui-settings.json" ] && grep -q '"black-soft"' "$state/gui-settings.json" 2>/dev/null; then
+      splash_theme="dark"
+    fi
+    ( trap "" HUP; exec "$SPLASH_BIN" "$DEVRELAY_SPLASH_CLOSE_FILE" 25 "$splash_theme" >/dev/null 2>&1 </dev/null ) &
     DEVRELAY_SPLASH_PID=$!
     export DEVRELAY_SPLASH_CLOSE_FILE DEVRELAY_SPLASH_PID
   fi

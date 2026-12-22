@@ -95,7 +95,7 @@ int main(int argc, char **argv) {
   Window root = pXRootWindow(dpy, screen);
   int sw = pXDisplayWidth(dpy, screen);
   int sh = pXDisplayHeight(dpy, screen);
-  unsigned int w = 272, h = 84;
+  unsigned int w = 264, h = 76;
   int x = (sw > (int)w) ? (sw - (int)w) / 2 : 0;
   int y = (sh > (int)h) ? (sh - (int)h) / 2 : 0;
 
@@ -118,9 +118,9 @@ int main(int argc, char **argv) {
   const char *title = "DevRelay";
   const char *sub = "Starting...";
 
-  pXSetForeground(dpy, gc, 0xf1f5f9UL);
+  pXSetForeground(dpy, gc, text_pixel);
   pXDrawString(dpy, win, gc, 22, 34, title, (int)strlen(title));
-  pXSetForeground(dpy, gc, 0x94a3b8UL);
+  pXSetForeground(dpy, gc, muted_pixel);
   pXDrawString(dpy, win, gc, 22, 58, sub, (int)strlen(sub));
   pXFlush(dpy);
 
@@ -132,9 +132,9 @@ int main(int argc, char **argv) {
       XEvent ev;
       pXNextEvent(dpy, &ev);
       if (ev.type == 12) { /* Expose */
-        pXSetForeground(dpy, gc, 0xf1f5f9UL);
+        pXSetForeground(dpy, gc, text_pixel);
         pXDrawString(dpy, win, gc, 22, 34, title, (int)strlen(title));
-        pXSetForeground(dpy, gc, 0x94a3b8UL);
+        pXSetForeground(dpy, gc, muted_pixel);
         pXDrawString(dpy, win, gc, 22, 58, sub, (int)strlen(sub));
         pXFlush(dpy);
       }

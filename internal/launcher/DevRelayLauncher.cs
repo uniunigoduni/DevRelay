@@ -47,7 +47,7 @@ internal static class Program
             SetCurrentProcessExplicitAppUserModelID(AppUserModelId);
             if (!String.Equals(Environment.GetEnvironmentVariable("DEVRELAY_BOOTSTRAP_SKIP_SPLASH"), "1", StringComparison.Ordinal) && !String.Equals(Environment.GetEnvironmentVariable("DEVRELAY_BOOTSTRAP_NO_DIALOG"), "1", StringComparison.Ordinal))
             {
-                splash = NativeSplash.Start(splashCloseFile, 25000);
+                splash = NativeSplash.Start(splashCloseFile, 25000, DetectDarkTheme(root));
             }
             string bootstrap = Path.Combine(root, "internal", "gui", "Bootstrap-DevRelayGui.ps1");
             if (!File.Exists(bootstrap))
@@ -341,6 +341,21 @@ internal static class Program
         return null;
     }
 
+    private static bool DetectDarkTheme(string root)
+    {
+        try
+        {
+            string settingsPath = Path.Combine(root, "internal", ".devrelay", "gui-settings.json");
+            if (File.Exists(settingsPath))
+            {
+                string raw = File.ReadAllText(settingsPath, Encoding.UTF8);
+                return raw.IndexOf("black-soft", StringComparison.OrdinalIgnoreCase) >= 0;
+            }
+        }
+        catch { }
+        return false;
+    }
+
     private static string GetLogPath(string root)
     {
         return Path.Combine(root, "internal", ".devrelay", "launcher.log");
@@ -533,33 +548,43 @@ internal sealed class NativeSplash
     private const uint DT_VCENTER = 0x00000004u;
     private const int SM_CXSCREEN = 0;
     private const int SM_CYSCREEN = 1;
+    private const int LOGPIXELSX = 88;
     private const int TRANSPARENT = 1;
     private const int FW_SEMIBOLD = 600;
     private const int FW_NORMAL = 400;
-    private const int Width = 272;
-    private const int Height = 84;
+    private const uint DWMWA_WINDOW_CORNER_PREFERENCE = 33u;
+    private const uint DWMWA_BORDER_COLOR = 34u;
+    private const int DWMWCP_ROUND = 2;
+    private const int BaseWidth = 264;
+    private const int BaseHeight = 76;
 
     private delegate IntPtr WndProcDelegate(IntPtr hwnd, uint msg, IntPtr wParam, IntPtr lParam);
 
     private readonly string _signalFile;
     private readonly int _timeoutMs;
+    private readonly bool _darkTheme;
     private readonly ManualResetEvent _closedEvent = new ManualResetEvent(false);
     private volatile IntPtr _hwnd = IntPtr.Zero;
     private volatile bool _closeRequested;
+    private int _width = BaseWidth;
+    private int _height = BaseHeight;
+    private double _scale = 1.0;
+    private bool _dwmRounded;
     private WndProcDelegate _wndProc;
     private Thread _thread;
 
-    private NativeSplash(string signalFile, int timeoutMs)
+    private NativeSplash(string signalFile, int timeoutMs, bool darkTheme)
     {
         _signalFile = signalFile;
         _timeoutMs = timeoutMs;
+        _darkTheme = darkTheme;
     }
 
-    public static NativeSplash Start(string signalFile, int timeoutMs)
+    public static NativeSplash Start(string signalFile, int timeoutMs, bool darkTheme)
     {
         try
         {
-            NativeSplash splash = new NativeSplash(signalFile, timeoutMs);
+            NativeSplash splash = new NativeSplash(signalFile, timeoutMs, darkTheme);
             splash._thread = new Thread(splash.RunMessageLoop);
             splash._thread.IsBackground = true;
             splash._thread.SetApartmentState(ApartmentState.STA);
@@ -588,6 +613,11 @@ internal sealed class NativeSplash
         }
     }
 
+    private int ScalePx(int px)
+    {
+        return (int)Math.Round(px * _scale);
+    }
+
     private void RunMessageLoop()
     {
         IntPtr hInstance = GetModuleHandleW(null);
@@ -596,6 +626,22 @@ internal sealed class NativeSplash
 
         try
         {
+            IntPtr screenDc = GetDC(IntPtr.Zero);
+            if (screenDc != IntPtr.Zero)
+            {
+                try
+                {
+                    int dpi = GetDeviceCaps(screenDc, LOGPIXELSX);
+                    if (dpi >= 96) _scale = dpi / 96.0;
+                }
+                finally
+                {
+                    ReleaseDC(IntPtr.Zero, screenDc);
+                }
+            }
+            _width = ScalePx(BaseWidth);
+            _height = ScalePx(BaseHeight);
+
             WNDCLASSEXW wc = new WNDCLASSEXW();
             wc.cbSize = (uint)Marshal.SizeOf(typeof(WNDCLASSEXW));
             wc.lpfnWndProc = Marshal.GetFunctionPointerForDelegate(_wndProc);
@@ -606,19 +652,32 @@ internal sealed class NativeSplash
 
             int screenW = GetSystemMetrics(SM_CXSCREEN);
             int screenH = GetSystemMetrics(SM_CYSCREEN);
-            int x = Math.Max(0, (screenW - Width) / 2);
-            int y = Math.Max(0, (screenH - Height) / 2);
+            int x = Math.Max(0, (screenW - _width) / 2);
+            int y = Math.Max(0, (screenH - _height) / 2);
 
             IntPtr hwnd = CreateWindowExW(
                 WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
                 className,
                 "DevRelay",
                 WS_POPUP | WS_VISIBLE,
-                x, y, Width, Height,
+                x, y, _width, _height,
                 IntPtr.Zero, IntPtr.Zero, hInstance, IntPtr.Zero
             );
             if (hwnd == IntPtr.Zero) return;
             _hwnd = hwnd;
+
+            try
+            {
+                int pref = DWMWCP_ROUND;
+                if (DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, ref pref, sizeof(int)) == 0)
+                {
+                    _dwmRounded = true;
+                }
+                // Match DevRelay --line: #3a3a3a (dark) or #d4d4d4 (light) in COLORREF (0x00BBGGRR)
+                int borderColor = _darkTheme ? 0x003A3A3A : 0x00D4D4D4;
+                DwmSetWindowAttribute(hwnd, DWMWA_BORDER_COLOR, ref borderColor, sizeof(int));
+            }
+            catch { }
 
             ShowWindow(hwnd, 8); // SW_SHOWNA (do not steal focus)
             UpdateWindow(hwnd);
@@ -667,13 +726,21 @@ internal sealed class NativeSplash
             {
                 try
                 {
-                    RECT full = new RECT { Left = 0, Top = 0, Right = Width, Bottom = Height };
-                    IntPtr bgBrush = CreateSolidBrush(0x00271811u); // #111827 (BGR)
-                    IntPtr borderBrush = CreateSolidBrush(0x00554133u); // #334155 (BGR)
+                    // DevRelay exact tokens:
+                    // white-soft: bg #ffffff, text #2b2b2b, muted #707070, line #d4d4d4
+                    // black-soft: bg #000000, text #d6d6d6, muted #8a8a8a, line #3a3a3a
+                    uint bgCol = _darkTheme ? 0x00000000u : 0x00FFFFFFu;
+                    uint lineCol = _darkTheme ? 0x003A3A3Au : 0x00D4D4D4u;
+                    uint textCol = _darkTheme ? 0x00D6D6D6u : 0x002B2B2Bu;
+                    uint mutedCol = _darkTheme ? 0x008A8A8Au : 0x00707070u;
+
+                    RECT full = new RECT { Left = 0, Top = 0, Right = _width, Bottom = _height };
+                    IntPtr bgBrush = CreateSolidBrush(bgCol);
+                    IntPtr borderBrush = _dwmRounded ? IntPtr.Zero : CreateSolidBrush(lineCol);
                     try
                     {
                         FillRect(hdc, ref full, bgBrush);
-                        FrameRect(hdc, ref full, borderBrush);
+                        if (borderBrush != IntPtr.Zero) FrameRect(hdc, ref full, borderBrush);
                     }
                     finally
                     {
@@ -682,19 +749,20 @@ internal sealed class NativeSplash
                     }
 
                     SetBkMode(hdc, TRANSPARENT);
+                    int padX = ScalePx(20);
 
-                    IntPtr titleFont = CreateFontW(-19, 0, 0, 0, FW_SEMIBOLD, 0, 0, 0, 1, 0, 0, 5, 0, "Segoe UI");
+                    IntPtr titleFont = CreateFontW(-ScalePx(15), 0, 0, 0, FW_SEMIBOLD, 0, 0, 0, 1, 0, 0, 5, 0x31, "Noto Sans Mono");
                     IntPtr oldFont = titleFont != IntPtr.Zero ? SelectObject(hdc, titleFont) : IntPtr.Zero;
-                    SetTextColor(hdc, 0x00F9F5F1u); // #f1f5f9
-                    RECT titleRect = new RECT { Left = 20, Top = 18, Right = Width - 20, Bottom = 44 };
+                    SetTextColor(hdc, textCol);
+                    RECT titleRect = new RECT { Left = padX, Top = ScalePx(15), Right = _width - padX, Bottom = ScalePx(39) };
                     DrawTextW(hdc, "DevRelay", -1, ref titleRect, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
                     if (oldFont != IntPtr.Zero) SelectObject(hdc, oldFont);
                     if (titleFont != IntPtr.Zero) DeleteObject(titleFont);
 
-                    IntPtr subFont = CreateFontW(-15, 0, 0, 0, FW_NORMAL, 0, 0, 0, 1, 0, 0, 5, 0, "Segoe UI");
+                    IntPtr subFont = CreateFontW(-ScalePx(12), 0, 0, 0, FW_NORMAL, 0, 0, 0, 1, 0, 0, 5, 0x31, "Noto Sans Mono");
                     oldFont = subFont != IntPtr.Zero ? SelectObject(hdc, subFont) : IntPtr.Zero;
-                    SetTextColor(hdc, 0x00B8A394u); // #94a3b8
-                    RECT subRect = new RECT { Left = 20, Top = 46, Right = Width - 20, Bottom = 68 };
+                    SetTextColor(hdc, mutedCol);
+                    RECT subRect = new RECT { Left = padX, Top = ScalePx(41), Right = _width - padX, Bottom = ScalePx(61) };
                     DrawTextW(hdc, "Starting...", -1, ref subRect, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
                     if (oldFont != IntPtr.Zero) SelectObject(hdc, oldFont);
                     if (subFont != IntPtr.Zero) DeleteObject(subFont);
@@ -778,6 +846,18 @@ internal sealed class NativeSplash
 
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
     private static extern IntPtr GetModuleHandleW(string lpModuleName);
+
+    [DllImport("dwmapi.dll")]
+    private static extern int DwmSetWindowAttribute(IntPtr hwnd, uint dwAttribute, ref int pvAttribute, int cbAttribute);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr GetDC(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    private static extern int ReleaseDC(IntPtr hWnd, IntPtr hDC);
+
+    [DllImport("gdi32.dll")]
+    private static extern int GetDeviceCaps(IntPtr hdc, int nIndex);
 
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     private static extern ushort RegisterClassExW(ref WNDCLASSEXW lpwcx);
