@@ -145,7 +145,7 @@ function applyTheme(value) {
 function closeStartupSplash() {
   const signalFile = process.env.DEVRELAY_SPLASH_CLOSE_FILE;
   if (signalFile) {
-    try { fs.writeFileSync(signalFile, "ready\n"); } catch {}
+    try { fsSync.writeFileSync(signalFile, "ready\n"); } catch {}
     delete process.env.DEVRELAY_SPLASH_CLOSE_FILE;
   }
   const splashPid = Number(process.env.DEVRELAY_SPLASH_PID);
