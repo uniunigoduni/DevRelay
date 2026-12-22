@@ -34,6 +34,35 @@ EOF
   exit 0
 fi
 
+SPLASH_BIN="$state/bin/devrelay-splash"
+DEVRELAY_SPLASH_CLOSE_FILE="${TMPDIR:-/tmp}/devrelay-splash-$$.close"
+DEVRELAY_SPLASH_PID=""
+rm -f "$DEVRELAY_SPLASH_CLOSE_FILE" 2>/dev/null || true
+
+start_startup_splash() {
+  if [ "${DEVRELAY_BOOTSTRAP_SKIP_SPLASH:-}" = "1" ]; then
+    return 0
+  fi
+  if [ -x "$SPLASH_BIN" ]; then
+    ( trap "" HUP; exec "$SPLASH_BIN" "$DEVRELAY_SPLASH_CLOSE_FILE" 25 >/dev/null 2>&1 </dev/null ) &
+    DEVRELAY_SPLASH_PID=$!
+    export DEVRELAY_SPLASH_CLOSE_FILE DEVRELAY_SPLASH_PID
+  fi
+}
+
+close_startup_splash() {
+  if [ -n "${DEVRELAY_SPLASH_CLOSE_FILE:-}" ]; then
+    : > "$DEVRELAY_SPLASH_CLOSE_FILE" 2>/dev/null || true
+  fi
+  if [ -n "${DEVRELAY_SPLASH_PID:-}" ]; then
+    kill "$DEVRELAY_SPLASH_PID" 2>/dev/null || true
+    DEVRELAY_SPLASH_PID=""
+  fi
+}
+
+start_startup_splash
+
+
 ensure_state_dir() {
   if mkdir -p "$state" 2>/dev/null && chmod 700 "$state" 2>/dev/null; then
     active_log="$log_path"
@@ -239,6 +268,7 @@ APPLESCRIPT
 }
 
 notify_already_running() {
+  close_startup_splash
   nar_kind=$1
   nar_port=$2
   if [ "$nar_kind" = "setup" ]; then
@@ -257,6 +287,7 @@ Log: $active_log"
 }
 
 fail_with_dialog() {
+  close_startup_splash
   summary=$1
   details=${2:-}
   hint=${3:-}
@@ -476,10 +507,11 @@ if [ -d "$state" ]; then
   if ! mkdir "$lock_dir" 2>/dev/null; then
     owner=$(cat "$lock_dir/pid" 2>/dev/null || true)
     if [ -n "$owner" ] && kill -0 "$owner" 2>/dev/null; then
+      close_startup_splash
       exit 0
     fi
     rm -rf "$lock_dir" 2>/dev/null || true
-    mkdir "$lock_dir" 2>/dev/null || exit 0
+    mkdir "$lock_dir" 2>/dev/null || { close_startup_splash; exit 0; }
   fi
   printf '%s\n' "$$" > "$lock_dir/pid" 2>/dev/null || true
   trap 'rm -rf "$lock_dir" 2>/dev/null || true' EXIT
@@ -512,6 +544,7 @@ if [ -f "$internal/gui/release-update.mjs" ]; then
   upd_out=$(DEVRELAY_SKIP_RUNNING_CHECK=1 "$NODE_EXE" "$internal/gui/release-update.mjs" 2>&1)
   upd_code=$?
   if [ "$upd_code" -eq 3 ]; then
+    close_startup_splash
     exit 0
   elif [ "$upd_code" -ne 0 ]; then
     write_log "WARN" "Release updater exited with code $upd_code. $upd_out"
@@ -523,6 +556,7 @@ fi
 run_prepare 0
 prep_code=$?
 if [ "$prep_code" -eq 3 ]; then
+  close_startup_splash
   exit 0
 elif [ "$prep_code" -ne 0 ]; then
   fail_with_dialog \
@@ -579,6 +613,7 @@ if [ "$state_code" -eq 10 ]; then
   state_out=$("$NODE_EXE" "$internal/gui/setup/setup-state.mjs" "$internal" 2>&1)
   state_code=$?
   if [ "$state_code" -eq 10 ]; then
+    close_startup_splash
     write_log "INFO" "Setup wizard closed before completion; exiting."
     exit 0
   elif [ "$state_code" -ne 0 ]; then
