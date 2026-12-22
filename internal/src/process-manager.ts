@@ -1,7 +1,7 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
-import { spawn as spawnPty, type IPty } from "node-pty";
+import type { IPty } from "node-pty";
 import { randomUUID } from "node:crypto";
-import { EventEmitter } from "node:events";
+import { mkdir, unlink, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { OutputBuffer } from "./output-buffer.js";
@@ -12,15 +12,49 @@ import type { CommandSpec, ProcessSnapshot, ShellMode } from "./types.js";
 const DEFAULT_PROCESS_BUFFER_CHARS = 1_048_576;
 const DEFAULT_EXEC_OUTPUT_CHARS = 524_288;
 const COMPLETED_RETENTION_MS = 10 * 60 * 1000;
-const WINDOWS_SHELL_NORMALIZER = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "scripts", "Normalize-WindowsShell.ps1");
+const FAST_WIN_CMD_MAX_LENGTH = 7_500;
+const INTERNAL_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
+const WINDOWS_SHELL_NORMALIZER = join(INTERNAL_ROOT, "scripts", "Normalize-WindowsShell.ps1");
+const POWERSHELL_TEMP_DIR = join(INTERNAL_ROOT, ".devrelay", "powershell-temp");
+const POWERSHELL_SCRIPT_PREFIX = [
+  "$utf8 = New-Object System.Text.UTF8Encoding $false",
+  "[Console]::OutputEncoding = $utf8",
+  "$OutputEncoding = $utf8"
+].join("\r\n");
+const POWERSHELL_SCRIPT_FOOTER = [
+  "if ($?) { exit 0 }",
+  "exit 1"
+].join("\r\n");
+
+let ptyModulePromise: Promise<typeof import("node-pty")> | undefined;
+let powershellTempDirPromise: Promise<void> | undefined;
+
+function loadNodePty(): Promise<typeof import("node-pty")> {
+  return (ptyModulePromise ??= import("node-pty"));
+}
+
+function ensurePowershellTempDir(): Promise<void> {
+  if (!powershellTempDirPromise) {
+    powershellTempDirPromise = mkdir(POWERSHELL_TEMP_DIR, { recursive: true }).then(() => undefined, (error) => {
+      powershellTempDirPromise = undefined;
+      throw error;
+    });
+  }
+  return powershellTempDirPromise;
+}
+
+function canUseFastWindowsCmd(command: string): boolean {
+  return command.length <= FAST_WIN_CMD_MAX_LENGTH && !/[\r\n\0]/.test(command);
+}
 
 interface SessionInternal extends ProcessSnapshot {
   child?: ChildProcessWithoutNullStreams;
   pty?: IPty;
   buffer: OutputBuffer;
-  activity: EventEmitter;
+  activityWaiters: Set<() => void>;
   exitPromise: Promise<void>;
   cleanupTimer?: NodeJS.Timeout;
+  tempScriptPath?: string;
 }
 
 interface Invocation {
@@ -28,6 +62,9 @@ interface Invocation {
   args: string[];
   shell: ShellMode;
   outputEncoding: string;
+  windowsVerbatimArguments?: boolean;
+  extraEnv?: Record<string, string>;
+  tempScriptPath?: string;
 }
 
 export interface ExecuteOptions {
@@ -75,9 +112,7 @@ export class ProcessManager {
     await session.exitPromise;
     if (timer) clearTimeout(timer);
 
-    const output = session.buffer.read(0, maxOutputChars);
-    const stdout = output.events.filter((event) => event.stream === "stdout").map((event) => event.text).join("");
-    const stderr = output.events.filter((event) => event.stream === "stderr").map((event) => event.text).join("");
+    const { stdout, stderr, truncated } = session.buffer.collectStreams(maxOutputChars);
 
     writeAudit("exec.end", { command: spec.command, exitCode: session.exitCode, timedOut });
 
@@ -88,7 +123,7 @@ export class ProcessManager {
       timedOut,
       stdout,
       stderr,
-      truncated: output.truncated,
+      truncated,
       startedAt: session.startedAt,
       endedAt: session.endedAt
     };
@@ -151,9 +186,10 @@ export class ProcessManager {
       } else {
         await this.killTree(session.pid, force);
       }
-      await Promise.race([session.exitPromise, this.sleep(3000)]);
+      await this.waitWithTimeout(session.exitPromise, 3000);
     }
 
+    this.cleanupTempScript(session);
     const snapshot = this.snapshot(session);
     writeAudit("process.stop", { processId: session.id, pid: session.pid, command: session.command, exitCode: session.exitCode });
     this.sessions.delete(id);
@@ -182,49 +218,67 @@ export class ProcessManager {
     options: StartOptions = {}
   ): Promise<SessionInternal> {
     const terminal = options.terminal === true;
-    const invocation = this.resolveInvocation(spec, terminal);
-    const buffer = new OutputBuffer(maxBufferChars);
-    const activity = new EventEmitter();
+    const invocation = await this.resolveInvocation(spec, terminal);
+    const buffer = new OutputBuffer(maxBufferChars, retain);
+    const activityWaiters = new Set<() => void>();
     const startedAt = new Date().toISOString();
     let resolveExit!: () => void;
     const exitPromise = new Promise<void>((resolve) => { resolveExit = resolve; });
     const columns = terminal ? (options.columns ?? 120) : null;
     const rows = terminal ? (options.rows ?? 30) : null;
+    const env = spec.env || invocation.extraEnv
+      ? { ...process.env, ...spec.env, ...invocation.extraEnv }
+      : undefined;
 
     let child: ChildProcessWithoutNullStreams | undefined;
     let pty: IPty | undefined;
     let pid: number;
 
-    if (terminal) {
-      pty = spawnPty(invocation.file, invocation.args, {
-        name: "xterm-256color",
-        cols: columns!,
-        rows: rows!,
-        cwd: spec.cwd ?? process.cwd(),
-        env: { ...process.env, ...spec.env },
-        useConpty: process.platform === "win32"
-      });
-      pid = pty.pid;
-    } else {
-      child = spawn(invocation.file, invocation.args, {
-        cwd: spec.cwd,
-        env: { ...process.env, ...spec.env },
-        stdio: ["pipe", "pipe", "pipe"],
-        windowsHide: true,
-        detached: process.platform !== "win32"
-      });
-      await new Promise<void>((resolve, reject) => {
-        child!.once("spawn", resolve);
-        child!.once("error", reject);
-      });
-      pid = child.pid!;
+    try {
+      if (terminal) {
+        const { spawn: spawnPty } = await loadNodePty();
+        pty = spawnPty(invocation.file, invocation.args, {
+          name: "xterm-256color",
+          cols: columns!,
+          rows: rows!,
+          cwd: spec.cwd ?? process.cwd(),
+          env: env ?? (process.env as Record<string, string>),
+          useConpty: process.platform === "win32"
+        });
+        pid = pty.pid;
+      } else {
+        child = spawn(invocation.file, invocation.args, {
+          cwd: spec.cwd,
+          env,
+          stdio: ["pipe", "pipe", "pipe"],
+          windowsHide: true,
+          windowsVerbatimArguments: invocation.windowsVerbatimArguments,
+          detached: process.platform !== "win32"
+        });
+        await new Promise<void>((resolve, reject) => {
+          child!.once("spawn", resolve);
+          child!.once("error", reject);
+        });
+        pid = child.pid!;
+      }
+    } catch (error) {
+      if (invocation.tempScriptPath) {
+        void unlink(invocation.tempScriptPath).catch(() => {});
+      }
+      throw error;
     }
 
     const session: SessionInternal = {
       id: `p_${randomUUID()}`, pid, command: spec.command, cwd: spec.cwd,
       shell: invocation.shell, terminal, columns, rows, running: true,
       exitCode: null, signal: null, startedAt, endedAt: null,
-      child, pty, buffer, activity, exitPromise
+      child, pty, buffer, activityWaiters, exitPromise,
+      tempScriptPath: invocation.tempScriptPath
+    };
+
+    const notifyActivity = () => {
+      if (activityWaiters.size === 0) return;
+      for (const wake of [...activityWaiters]) wake();
     };
 
     let finalized = false;
@@ -235,7 +289,8 @@ export class ProcessManager {
       session.exitCode = code;
       session.signal = signal;
       session.endedAt = new Date().toISOString();
-      activity.emit("activity");
+      this.cleanupTempScript(session);
+      notifyActivity();
       resolveExit();
       if (retain) {
         writeAudit("process.exit", { processId: session.id, pid: session.pid, command: session.command, exitCode: code, signal, terminal });
@@ -245,7 +300,7 @@ export class ProcessManager {
     };
 
     if (pty) {
-      pty.onData((text) => { buffer.push("stdout", text); activity.emit("activity"); });
+      pty.onData((text) => { buffer.push("stdout", text); notifyActivity(); });
       pty.onExit(({ exitCode }) => finalize(exitCode, null));
     } else if (child) {
       const stdoutDecoder = new PipeTextDecoder(invocation.outputEncoding);
@@ -253,7 +308,7 @@ export class ProcessManager {
       const pushDecoded = (stream: "stdout" | "stderr", text: string) => {
         if (!text) return;
         buffer.push(stream, text);
-        activity.emit("activity");
+        notifyActivity();
       };
       child.stdout.on("data", (chunk: Buffer) => pushDecoded("stdout", stdoutDecoder.push(chunk)));
       child.stderr.on("data", (chunk: Buffer) => pushDecoded("stderr", stderrDecoder.push(chunk)));
@@ -269,7 +324,7 @@ export class ProcessManager {
     return session;
   }
 
-  private resolveInvocation(spec: CommandSpec, terminal = false): Invocation {
+  private async resolveInvocation(spec: CommandSpec, terminal = false): Promise<Invocation> {
     const shell = spec.shell ?? "auto";
     const utf8 = () => resolveOutputEncoding(spec.outputEncoding, "utf8");
     const system = () => spec.outputEncoding
@@ -283,7 +338,14 @@ export class ProcessManager {
 
     if (shell === "powershell") {
       if (process.platform === "win32" && !terminal && !spec.outputEncoding) {
-        return { file: "powershell.exe", args: normalizedWindowsShell("powershell"), shell, outputEncoding: "utf8" };
+        const tempScriptPath = await this.writeNormalizedPowershellScript(spec.command);
+        return {
+          file: "powershell.exe",
+          args: ["-NoLogo", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", tempScriptPath],
+          shell,
+          outputEncoding: "utf8",
+          tempScriptPath
+        };
       }
       return { file: "powershell.exe", args: ["-NoLogo", "-NoProfile", "-Command", spec.command], shell, outputEncoding: process.platform === "win32" ? system() : utf8() };
     }
@@ -292,12 +354,37 @@ export class ProcessManager {
     const cmdShell = shell === "cmd" || (shell === "auto" && process.platform === "win32");
     if (cmdShell) {
       if (process.platform === "win32" && !terminal && !spec.outputEncoding) {
+        if (canUseFastWindowsCmd(spec.command)) {
+          return {
+            file: process.env.ComSpec ?? "cmd.exe",
+            args: ["/d", "/v:on", "/c", 'chcp 65001>nul & "%ComSpec%" /d /s /c "!__DEVRELAY_CMD__!"'],
+            shell,
+            outputEncoding: "utf8",
+            windowsVerbatimArguments: true,
+            extraEnv: { __DEVRELAY_CMD__: spec.command }
+          };
+        }
         return { file: "powershell.exe", args: normalizedWindowsShell("cmd"), shell, outputEncoding: "utf8" };
       }
       return { file: process.env.ComSpec ?? "cmd.exe", args: ["/d", "/s", "/c", spec.command], shell, outputEncoding: process.platform === "win32" ? system() : utf8() };
     }
 
     return { file: process.env.SHELL ?? "/bin/sh", args: ["-lc", spec.command], shell, outputEncoding: utf8() };
+  }
+
+  private async writeNormalizedPowershellScript(command: string): Promise<string> {
+    await ensurePowershellTempDir();
+    const tempPath = join(POWERSHELL_TEMP_DIR, `command-${randomUUID().replace(/-/g, "")}.ps1`);
+    const scriptText = `\uFEFF${POWERSHELL_SCRIPT_PREFIX}\r\n${command}\r\n${POWERSHELL_SCRIPT_FOOTER}\r\n`;
+    await writeFile(tempPath, Buffer.from(scriptText, "utf16le"));
+    return tempPath;
+  }
+
+  private cleanupTempScript(session: SessionInternal): void {
+    const tempScriptPath = session.tempScriptPath;
+    if (!tempScriptPath) return;
+    session.tempScriptPath = undefined;
+    void unlink(tempScriptPath).catch(() => {});
   }
 
   private async killTree(pid: number, force: boolean): Promise<void> {
@@ -346,19 +433,29 @@ export class ProcessManager {
 
   private waitForActivity(session: SessionInternal, waitMs: number): Promise<void> {
     return new Promise((resolve) => {
+      const done = () => {
+        clearTimeout(timer);
+        session.activityWaiters.delete(done);
+        resolve();
+      };
       const timer = setTimeout(done, waitMs);
       timer.unref();
-      session.activity.once("activity", done);
-
-      function done() {
-        clearTimeout(timer);
-        session.activity.off("activity", done);
-        resolve();
-      }
+      session.activityWaiters.add(done);
     });
   }
 
-  private sleep(ms: number): Promise<void> {
-    return new Promise((resolve) => setTimeout(resolve, ms));
+  private waitWithTimeout(promise: Promise<void>, ms: number): Promise<void> {
+    return new Promise((resolve) => {
+      let settled = false;
+      const done = () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve();
+      };
+      const timer = setTimeout(done, ms);
+      timer.unref();
+      void promise.then(done, done);
+    });
   }
 }

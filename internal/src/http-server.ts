@@ -4,7 +4,7 @@ import { createMcpHandler } from "@modelcontextprotocol/server";
 import { hostHeaderValidation, localhostOriginValidation, toNodeHandler } from "@modelcontextprotocol/node";
 import { McpDiagnostics, inspectMcpHeaders } from "./diagnostics.js";
 import { createDevRelayServer } from "./mcp-server.js";
-import { DevRelayOAuthServer } from "./oauth-server.js";
+import type { DevRelayOAuthServer } from "./oauth-server.js";
 import { ProcessManager } from "./process-manager.js";
 import type { DeviceIdentity } from "./device-identity.js";
 import type { LocalInstructions } from "./local-instructions.js";
@@ -13,6 +13,8 @@ import { VERSION } from "./version.js";
 export interface HttpServerHandle {
   close(): Promise<void>;
 }
+
+const OAUTH_LOGGED_PATHS = new Set(["/oauth/register", "/oauth/authorize", "/oauth/token"]);
 
 function isLoopback(host: string): boolean {
   return host === "127.0.0.1" || host === "localhost" || host === "::1";
@@ -27,6 +29,7 @@ async function createOAuthFromEnvironment(): Promise<DevRelayOAuthServer | undef
   if (!resource || !stateDir || !controlSecret) {
     throw new Error("OAuth is enabled but DEVRELAY_OAUTH_RESOURCE, DEVRELAY_STATE_DIR, or DEVRELAY_OAUTH_CONTROL_SECRET is missing.");
   }
+  const { DevRelayOAuthServer } = await import("./oauth-server.js");
   return await DevRelayOAuthServer.create({ issuer, resource, stateDir, controlSecret });
 }
 
@@ -53,15 +56,18 @@ export async function serveHttp(manager: ProcessManager, identity: DeviceIdentit
     let mcpRequest = false;
 
     void (async () => {
-      const url = new URL(request.url ?? "/", `http://${request.headers.host ?? "localhost"}`);
-      if (oauth && ["/oauth/register", "/oauth/authorize", "/oauth/token"].includes(url.pathname)) {
+      const rawUrl = request.url ?? "/";
+      const isPlainMcp = rawUrl === "/mcp";
+      const url = isPlainMcp ? undefined : new URL(rawUrl, `http://${request.headers.host ?? "localhost"}`);
+      const pathname = isPlainMcp ? "/mcp" : url!.pathname;
+      if (oauth && OAUTH_LOGGED_PATHS.has(pathname)) {
         const startedAt = Date.now();
         // Log only the route and status; OAuth query strings and bodies contain credentials.
         response.once("finish", () => console.error(
-          `[OAuth] response id=${requestId} http=${request.method ?? "UNKNOWN"} path=${url.pathname} status=${response.statusCode} durationMs=${Date.now() - startedAt}`
+          `[OAuth] response id=${requestId} http=${request.method ?? "UNKNOWN"} path=${pathname} status=${response.statusCode} durationMs=${Date.now() - startedAt}`
         ));
       }
-      if (url.pathname === "/mcp") {
+      if (pathname === "/mcp") {
         mcpRequest = true;
         diagnostics.beginRequest(
           requestId,
@@ -83,9 +89,9 @@ export async function serveHttp(manager: ProcessManager, identity: DeviceIdentit
         return;
       }
 
-      if (oauth && await oauth.handleRoute(request, response, url)) return;
+      if (oauth && url && await oauth.handleRoute(request, response, url)) return;
 
-      if (url.pathname !== "/mcp") {
+      if (pathname !== "/mcp") {
         response.writeHead(404, { "content-type": "text/plain; charset=utf-8" });
         response.end("Not Found\n");
         return;

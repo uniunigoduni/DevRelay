@@ -361,3 +361,46 @@ test("newer OAuth authorization supersedes an older pending request", async () =
     assert.match(oldRedirect.searchParams.get("error_description") ?? "", /superseded/i);
   });
 });
+
+test("OAuth authorize status wakes waiting clients immediately on supersede and cleans up on abort", async () => {
+  await withOAuthServer(async (base) => {
+    const registration = await fetch(`${base}/oauth/register`, {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ redirect_uris: [REDIRECT], token_endpoint_auth_method: "none", client_name: "Wakeup test" })
+    }).then((response) => response.json()) as { client_id: string };
+    const authorize = async (state: string) => {
+      const verifier = randomBytes(48).toString("base64url");
+      const url = new URL(`${base}/oauth/authorize`);
+      url.searchParams.set("response_type", "code"); url.searchParams.set("client_id", registration.client_id);
+      url.searchParams.set("redirect_uri", REDIRECT); url.searchParams.set("scope", "devrelay offline_access");
+      url.searchParams.set("state", state); url.searchParams.set("resource", RESOURCE);
+      url.searchParams.set("code_challenge", challenge(verifier)); url.searchParams.set("code_challenge_method", "S256");
+      assert.equal((await fetch(url)).status, 200);
+    };
+    const headers = { "x-devrelay-control-secret": "local-control-secret" };
+
+    await authorize("first");
+    const firstPending = await fetch(`${base}/oauth/internal/pending`, { headers }).then((r) => r.json()) as { pending: Array<{ id: string }> };
+    const firstId = firstPending.pending[0]!.id;
+
+    // Start a long-poll waiter and abort it early to ensure cleanup works cleanly.
+    const abortController = new AbortController();
+    const aborted = fetch(`${base}/oauth/authorize/status?id=${encodeURIComponent(firstId)}&wait=5000`, {
+      signal: abortController.signal
+    }).catch(() => "aborted");
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    abortController.abort();
+    assert.equal(await aborted, "aborted");
+
+    // Start another long-poll waiter and supersede the pending request; it should wake promptly.
+    const waiting = fetch(`${base}/oauth/authorize/status?id=${encodeURIComponent(firstId)}&wait=5000`)
+      .then((r) => r.json()) as Promise<{ status: string; redirect: string }>;
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    const supersededAt = Date.now();
+    await authorize("second");
+    const status = await waiting;
+    assert.equal(status.status, "denied");
+    assert.ok(Date.now() - supersededAt < 500);
+    assert.match(new URL(status.redirect).searchParams.get("error_description") ?? "", /superseded/i);
+  });
+});

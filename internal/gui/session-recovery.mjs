@@ -288,6 +288,15 @@ export async function recoverUncleanSessions({
     .reverse();
   if (!sessionNames.length) return [];
 
+  const candidates = await Promise.all(sessionNames.map(async (sessionName) => {
+    const sessionDir = path.join(logsRoot, sessionName);
+    const sessionPath = path.join(sessionDir, "session.json");
+    const meta = await readJson(sessionPath);
+    return isUncleanSession(meta) ? { sessionName, sessionDir, sessionPath, meta } : null;
+  }));
+  const uncleanSessions = candidates.filter(Boolean);
+  if (!uncleanSessions.length) return [];
+
   let processes = [];
   try { processes = await listProcesses(); }
   catch (error) {
@@ -295,12 +304,7 @@ export async function recoverUncleanSessions({
   }
 
   const events = [];
-  for (const sessionName of sessionNames) {
-    const sessionDir = path.join(logsRoot, sessionName);
-    const sessionPath = path.join(sessionDir, "session.json");
-    const meta = await readJson(sessionPath);
-    if (!isUncleanSession(meta)) continue;
-
+  for (const { sessionName, sessionDir, sessionPath, meta } of uncleanSessions) {
     const processState = await readJson(path.join(sessionDir, "processes.json"));
     const owned = selectSessionOwnedProcesses({ sessionDir, internalRoot, sessionMeta: meta, processState, processes });
     const cleaned = [];

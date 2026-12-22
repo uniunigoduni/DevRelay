@@ -63,9 +63,14 @@ export async function downloadVerifiedFont(cachePath, { fetchImpl = fetch, url =
 }
 
 // Installs Noto Sans Mono for the current user when it is missing, as the WPF host did on Windows.
-export async function ensureNotoSansMono(stateDir, { platform = process.platform } = {}) {
+export async function ensureNotoSansMono(stateDir, { platform = process.platform, env = process.env } = {}) {
   const fontRoot = path.join(stateDir, "fonts");
   if (platform === "win32") {
+    const winFontDirs = [
+      env.LOCALAPPDATA ? path.join(env.LOCALAPPDATA, "Microsoft", "Windows", "Fonts") : null,
+      env.WINDIR ? path.join(env.WINDIR, "Fonts") : null
+    ].filter(Boolean);
+    if (winFontDirs.length > 0 && await hasFontFile(winFontDirs)) return;
     const script = path.join(guiDir, "host", "Ensure-NotoSansMono.ps1");
     const result = await run("powershell.exe", ["-NoLogo", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script, "-Root", fontRoot]);
     if (!result.ok) throw new Error("Ensure-NotoSansMono.ps1 failed.");

@@ -80,3 +80,24 @@ test("recovery marks an open session unclean and kills only verified owned proce
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test("recovery skips querying OS processes when all previous sessions closed cleanly", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "devrelay-recovery-clean-"));
+  try {
+    const internalRoot = path.join(root, "internal");
+    const logsRoot = path.join(internalRoot, ".devrelay", "logs");
+    const sessionDir = path.join(logsRoot, "20260925-010000-bbbbbbbb");
+    await mkdir(sessionDir, { recursive: true });
+    await writeFile(path.join(sessionDir, "session.json"), JSON.stringify({ status: "closed", endedAt: "2026-09-25T01:05:00.000Z" }, null, 2));
+    let queried = false;
+    const events = await recoverUncleanSessions({
+      logsRoot,
+      internalRoot,
+      queryProcesses: async () => { queried = true; return []; }
+    });
+    assert.deepEqual(events, []);
+    assert.equal(queried, false);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});

@@ -10,6 +10,7 @@ export interface LocalInstructions {
 }
 
 export const MAX_LOCAL_INSTRUCTIONS_BYTES = 16 * 1024;
+const UTF8_FATAL_DECODER = new TextDecoder("utf-8", { fatal: true });
 
 type Warn = (message: string) => void;
 
@@ -54,7 +55,7 @@ async function readLocalText(file: string, warn: Warn): Promise<string | undefin
   let text: string;
   try {
     // A fatal decoder rejects malformed input instead of substituting U+FFFD; it also drops a leading BOM.
-    text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+    text = UTF8_FATAL_DECODER.decode(bytes);
   } catch {
     warn(`ignored ${file}: not valid UTF-8`);
     return undefined;
@@ -83,22 +84,39 @@ export async function loadLocalInstructions(
   warn: Warn = (message) => console.error(`[DevRelay] local instructions: ${message}`)
 ): Promise<LocalInstructions> {
   const root = path.join(stateDir, "instructions");
-  const instructions: LocalInstructions = { tools: {} };
-
-  const server = await readLocalText(path.join(root, "server.md"), warn);
-  if (server) instructions.server = server;
-
   const toolsDir = path.join(root, "tools");
-  for (const name of await listToolFiles(toolsDir, warn)) {
+  const instructions: LocalInstructions = { tools: {} };
+  const serverWarnings: string[] = [];
+  const dirWarnings: string[] = [];
+
+  const [server, toolFiles] = await Promise.all([
+    readLocalText(path.join(root, "server.md"), (message) => serverWarnings.push(message)),
+    listToolFiles(toolsDir, (message) => dirWarnings.push(message))
+  ]);
+
+  for (const message of serverWarnings) warn(message);
+  if (server) instructions.server = server;
+  for (const message of dirWarnings) warn(message);
+
+  const toolResults = await Promise.all(toolFiles.map(async (name) => {
     const file = path.join(toolsDir, name);
     const tool = name.slice(0, -".md".length);
     // Compare the listed name, not an opened path, so the match is exact on case-insensitive file systems too.
     if (!isToolName(tool)) {
-      warn(`ignored ${file}: "${tool}" is not a tool (expected one of ${TOOL_NAMES.join(", ")})`);
-      continue;
+      return {
+        tool: undefined,
+        text: undefined,
+        warnings: [`ignored ${file}: "${tool}" is not a tool (expected one of ${TOOL_NAMES.join(", ")})`]
+      };
     }
-    const text = await readLocalText(file, warn);
-    if (text) instructions.tools[tool] = text;
+    const warnings: string[] = [];
+    const text = await readLocalText(file, (message) => warnings.push(message));
+    return { tool, text, warnings };
+  }));
+
+  for (const entry of toolResults) {
+    for (const message of entry.warnings) warn(message);
+    if (entry.tool && entry.text) instructions.tools[entry.tool] = entry.text;
   }
 
   return instructions;

@@ -175,3 +175,25 @@ test("Windows PowerShell normalization preserves exit semantics", { skip: proces
   const explicitExit = await manager.execute({ command: "exit 7", shell: "powershell" });
   assert.equal(explicitExit.exitCode, 7);
 });
+
+
+test("Windows cmd normalization preserves special characters and exit codes", { skip: process.platform !== "win32" }, async () => {
+  const manager = new ProcessManager();
+  const quoted = await manager.execute({ command: 'echo "a & b" & echo "c | d > e" & echo x!y!z', shell: "cmd" });
+  assert.equal(quoted.exitCode, 0);
+  assert.match(quoted.stdout, /"a & b"/);
+  assert.match(quoted.stdout, /"c \| d > e"/);
+  assert.match(quoted.stdout, /x!y!z/);
+
+  const caret = await manager.execute({ command: "echo a^&b", shell: "cmd" });
+  assert.equal(caret.exitCode, 0);
+  assert.match(caret.stdout, /a&b/);
+
+  const envExpand = await manager.execute({ command: "echo %OS%", shell: "cmd" });
+  assert.equal(envExpand.exitCode, 0);
+  assert.match(envExpand.stdout, /Windows_NT/);
+
+  const exitCode = await manager.execute({ command: "exit /b 7", shell: "cmd" });
+  assert.equal(exitCode.exitCode, 7);
+  assert.equal(exitCode.ok, false);
+});

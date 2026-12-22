@@ -171,8 +171,8 @@ function revealForOAuth(pending) {
 async function refreshState() {
   if (!mainWindow || mainWindow.isDestroyed() || !origin) return;
   try {
-    // The setup controller's /api/state probes providers, so setup mode reads the cheap progress endpoint.
-    const response = await fetch(`${origin}${mode === "main" ? "/api/state" : "/api/progress"}`, {
+    // Main mode reads the lightweight chrome-state endpoint (no log arrays); setup mode reads /api/progress.
+    const response = await fetch(`${origin}${mode === "main" ? "/api/chrome-state" : "/api/progress"}`, {
       cache: "no-store",
       headers: mode === "main" ? { "x-devrelay-gui-host": "electron" } : {},
       signal: AbortSignal.timeout(1500)
@@ -291,10 +291,12 @@ async function createWindow() {
   });
   mainWindow.on("closed", () => { mainWindow = null; pageView = null; });
 
-  await mainWindow.loadFile(path.join(__dirname, "titlebar.html"), { query: { mode, title, platform: process.platform } });
+  await Promise.all([
+    mainWindow.loadFile(path.join(__dirname, "titlebar.html"), { query: { mode, title, platform: process.platform } }),
+    pageView.webContents.loadURL(targetUrl)
+  ]);
   pushChromeState();
   bringToFront();
-  await pageView.webContents.loadURL(targetUrl);
   pageView.webContents.focus();
   void saveBounds();
   if (mode === "main") await post("/api/window-ready");

@@ -43,3 +43,16 @@ test("node ID persists while a custom device name survives hardware refresh", as
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test("subsequent loadDeviceIdentity skips rewriting device.json when unchanged", async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), "devrelay-device-cache-"));
+  try {
+    const first = await loadDeviceIdentity(dir);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    const second = await loadDeviceIdentity(dir);
+    assert.deepEqual(second, first);
+    assert.equal(second.updatedAt, first.updatedAt);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});

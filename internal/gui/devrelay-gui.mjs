@@ -1,8 +1,9 @@
 import http from "node:http";
+import net from "node:net";
 import { spawn, execFile } from "node:child_process";
 import { createRequire } from "node:module";
-import { appendFileSync } from "node:fs";
-import { readFile, writeFile, mkdir, readdir, rm, chmod } from "node:fs/promises";
+import { appendFileSync, existsSync } from "node:fs";
+import { appendFile, open, readFile, writeFile, mkdir, readdir, rm, chmod, stat } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -32,7 +33,18 @@ const logsRoot = path.join(stateDir, "logs");
 const CONTROLLER_HEARTBEAT_INTERVAL_MS = 120_000;
 const controllerStartedAt = new Date().toISOString();
 
+async function isGuiPortBusy() {
+  return new Promise((resolve) => {
+    const probe = net.createServer();
+    probe.unref();
+    probe.once("error", (error) => resolve(error?.code === "EADDRINUSE"));
+    probe.once("listening", () => { probe.close(() => resolve(false)); });
+    probe.listen(guiPort, "127.0.0.1");
+  });
+}
+
 async function existingGuiIsRunning() {
+  if (!(await isGuiPortBusy())) return false;
   return new Promise((resolve) => {
     const req = http.get({ host: "127.0.0.1", port: guiPort, path: "/api/state", timeout: 500 }, (res) => {
       res.resume();
@@ -105,7 +117,6 @@ async function pruneLogSessions() {
   for (const name of diagnosticSessions.slice(0, 5)) keep.add(name);
   await Promise.all(sessions.filter((name) => !keep.has(name)).map((name) => rm(path.join(logsRoot, name), { recursive: true, force: true })));
 }
-await pruneLogSessions();
 
 let settings = await loadSettings();
 let runtimeDesiredRunning = settings.autoStart === true;
@@ -191,7 +202,11 @@ let lastHostHeartbeatAt = 0;
 let lastHostHeartbeatStatus = "healthy";
 let windowReady = false;
 let windowCloseRequestedAt = 0;
-let auditSeen = 0;
+let auditByteOffset = 0;
+let auditPartialLine = "";
+let auditPollInFlight = false;
+let setupStatKey = null;
+let deviceStatKey = null;
 let autoStartPending = settings.autoStart;
 let publicUrl = connectionPublicUrl(setup.connection);
 let oauthControlSecret = null;
@@ -213,9 +228,55 @@ const MAX_LOG_LINES = 900;
 
 async function readDeviceInfo() {
   try {
+    const info = await stat(devicePath);
+    const key = `${info.mtimeMs}:${info.size}`;
+    if (key === deviceStatKey) return deviceInfo;
     const value = JSON.parse(await readFile(devicePath, "utf8"));
+    deviceStatKey = key;
     return value && typeof value === "object" ? value : null;
-  } catch { return null; }
+  } catch {
+    deviceStatKey = null;
+    return null;
+  }
+}
+
+const pendingLogWrites = new Map();
+let logFlushScheduled = false;
+let logFlushInFlight = null;
+
+function flushPendingLogsSync() {
+  for (const [filePath, chunks] of pendingLogWrites) {
+    if (!chunks.length) continue;
+    const payload = chunks.join("");
+    chunks.length = 0;
+    try { appendFileSync(filePath, payload, "utf8"); } catch {}
+  }
+}
+
+function scheduleLogFlush() {
+  if (logFlushScheduled) return;
+  logFlushScheduled = true;
+  queueMicrotask(() => {
+    logFlushScheduled = false;
+    if (logFlushInFlight) return;
+    logFlushInFlight = (async () => {
+      try {
+        while (true) {
+          let wroteAny = false;
+          for (const [filePath, chunks] of pendingLogWrites) {
+            if (!chunks.length) continue;
+            const payload = chunks.join("");
+            chunks.length = 0;
+            wroteAny = true;
+            await appendFile(filePath, payload, "utf8").catch(() => {});
+          }
+          if (!wroteAny) break;
+        }
+      } finally {
+        logFlushInFlight = null;
+      }
+    })();
+  });
 }
 
 function pushLog(target, message, level = "info") {
@@ -227,7 +288,13 @@ function pushLog(target, message, level = "info") {
   else if (target === pluginLogs) pluginLogRevision += 1;
   if (target.length > MAX_LOG_LINES) target.splice(0, target.length - MAX_LOG_LINES);
   const logPath = target === aiLogs ? commandLogPath : target === pluginLogs ? serverLogPath : null;
-  if (logPath) appendFileSync(logPath, `${at} [${String(level).toUpperCase()}] ${text.replace(/\r?\n/g, "\\n")}\n`, "utf8");
+  if (logPath) {
+    const line = `${at} [${String(level).toUpperCase()}] ${text.replace(/\r?\n/g, "\\n")}\n`;
+    let chunks = pendingLogWrites.get(logPath);
+    if (!chunks) { chunks = []; pendingLogWrites.set(logPath, chunks); }
+    chunks.push(line);
+    scheduleLogFlush();
+  }
 }
 
 async function captureDiagnosticSnapshot(reason, detail = {}) {
@@ -290,7 +357,12 @@ async function saveSettings() {
   await writeFile(settingsPath, `${JSON.stringify(persisted, null, 2)}\n`, "utf8");
 }
 
+const setupJsonPath = path.join(stateDir, "setup.json");
 async function refreshSetupFromDisk() {
+  const info = await stat(setupJsonPath).catch(() => null);
+  const key = info ? `${info.mtimeMs}:${info.size}` : "missing";
+  if (key === setupStatKey) return false;
+  setupStatKey = key;
   const latest = await ensureSetupState(internalRoot);
   const changed = JSON.stringify(latest) !== JSON.stringify(setup);
   if (!changed) return false;
@@ -301,7 +373,18 @@ async function refreshSetupFromDisk() {
   return true;
 }
 
-function snapshot() {
+function chromeSnapshot() {
+  return {
+    running: state.running,
+    starting: state.starting,
+    stopping: state.stopping,
+    setupComplete: setup.completed,
+    theme: settings.theme,
+    oauthPending
+  };
+}
+
+function snapshot({ includeAiLogs = true, includePluginLogs = true } = {}) {
   return {
     ...state,
     port: settings.port,
@@ -320,8 +403,8 @@ function snapshot() {
     oauthPending,
     aiLogRevision,
     pluginLogRevision,
-    aiLogs,
-    pluginLogs
+    ...(includeAiLogs ? { aiLogs } : {}),
+    ...(includePluginLogs ? { pluginLogs } : {})
   };
 }
 
@@ -338,10 +421,31 @@ function appendProcessOutput(target, chunk, level) {
   }
 }
 async function pollAudit() {
+  if (auditPollInFlight) return;
+  auditPollInFlight = true;
   try {
-    const text = await readFile(auditPath, "utf8");
-    const lines = text.split(/\r?\n/).filter(Boolean);
-    for (const line of lines.slice(auditSeen)) {
+    const info = await stat(auditPath);
+    if (info.size < auditByteOffset) {
+      auditByteOffset = 0;
+      auditPartialLine = "";
+    }
+    if (info.size <= auditByteOffset) return;
+    const toRead = info.size - auditByteOffset;
+    const handle = await open(auditPath, "r");
+    let chunk;
+    try {
+      const buffer = Buffer.allocUnsafe(toRead);
+      const { bytesRead } = await handle.read(buffer, 0, toRead, auditByteOffset);
+      auditByteOffset += bytesRead;
+      chunk = buffer.toString("utf8", 0, bytesRead);
+    } finally {
+      await handle.close();
+    }
+    const combined = auditPartialLine + chunk;
+    const parts = combined.split(/\r?\n/);
+    auditPartialLine = parts.pop() ?? "";
+    for (const line of parts) {
+      if (!line) continue;
       try {
         const event = JSON.parse(line);
         pushLog(aiLogs, formatAudit(event));
@@ -349,9 +453,10 @@ async function pollAudit() {
         pushLog(aiLogs, line, "warn");
       }
     }
-    auditSeen = lines.length;
   } catch {
     // The audit file appears only while the MCP server is active.
+  } finally {
+    auditPollInFlight = false;
   }
 }
 
@@ -381,9 +486,10 @@ async function startRuntime(reason = "user") {
   }
   publicUrl = connectionPublicUrl(setup.connection);
 
+  const canSkipBuild = existsSync(path.join(internalRoot, "dist", "src", "main.js")) && existsSync(path.join(internalRoot, "node_modules"));
   const launcherExe = process.platform === "win32" ? "powershell.exe" : process.execPath;
   const launcherArgs = process.platform === "win32"
-    ? ["-NoLogo", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", launcherPath, "-Port", String(settings.port)]
+    ? ["-NoLogo", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", launcherPath, "-Port", String(settings.port), ...(canSkipBuild ? ["-SkipBuild"] : [])]
     : [posixLauncherPath, String(settings.port)];
 
   const usesOAuth = setup.connection.kind === "https";
@@ -402,7 +508,8 @@ async function startRuntime(reason = "user") {
     stdio: ["ignore", "pipe", "pipe"],
     env: {
       ...process.env, DEVRELAY_STATE_DIR: stateDir, ...oauthEnv, DEVRELAY_AUDIT_LOG: auditPath, DEVRELAY_SESSION_DIR: sessionDir,
-      DEVRELAY_SESSION_ID: sessionId, DEVRELAY_CONTROLLER_PID: String(process.pid), DEVRELAY_CONTROLLER_STARTED_AT: controllerStartedAt
+      DEVRELAY_SESSION_ID: sessionId, DEVRELAY_CONTROLLER_PID: String(process.pid), DEVRELAY_CONTROLLER_STARTED_AT: controllerStartedAt,
+      ...(canSkipBuild ? { DEVRELAY_SKIP_BUILD: "1" } : {})
     }
   });
   const launcherRecord = {
@@ -568,10 +675,18 @@ const server = http.createServer(async (req, res) => {
     if (req.method === "GET" && url.pathname === "/") return void await serveStatic(res, "index.html", "text/html; charset=utf-8");
     if (req.method === "GET" && url.pathname === "/app.js") return void await serveStatic(res, "app.js", "text/javascript; charset=utf-8");
     if (req.method === "GET" && url.pathname === "/styles.css") return void await serveStatic(res, "styles.css", "text/css; charset=utf-8");
+    if (req.method === "GET" && url.pathname === "/api/chrome-state") {
+      if (req.headers["x-devrelay-gui-host"]) handleGuiHostSignal();
+      return sendJson(res, 200, chromeSnapshot());
+    }
     if (req.method === "GET" && url.pathname === "/api/state") {
       if (req.headers["x-devrelay-gui-host"]) handleGuiHostSignal();
       await refreshSetupFromDisk();
-      return sendJson(res, 200, snapshot());
+      const aiRevParam = url.searchParams.get("aiRev");
+      const pluginRevParam = url.searchParams.get("pluginRev");
+      const includeAiLogs = aiRevParam === null || Number(aiRevParam) !== aiLogRevision;
+      const includePluginLogs = pluginRevParam === null || Number(pluginRevParam) !== pluginLogRevision;
+      return sendJson(res, 200, snapshot({ includeAiLogs, includePluginLogs }));
     }
 
     if (req.method === "POST" && url.pathname === "/api/start") {
@@ -625,6 +740,7 @@ const server = http.createServer(async (req, res) => {
       if (deviceInfo && deviceChanged) {
         if (!deviceName) return sendJson(res, 400, { error: "Device name cannot be empty." });
         deviceInfo = { ...deviceInfo, name: deviceName, aliases: deviceAliases, updatedAt: new Date().toISOString() };
+        deviceStatKey = null;
         await writeFile(devicePath, `${JSON.stringify(deviceInfo, null, 2)}\n`, "utf8");
       }
       settings = { port, autoStart, theme };
@@ -645,6 +761,7 @@ const server = http.createServer(async (req, res) => {
         setupProcess.once("error", (error) => { pushLog(pluginLogs, `[GUI] Setup window failed: ${error.message}`, "error"); setupProcess = null; });
         setupProcess.once("exit", async () => {
           setupProcess = null;
+          setupStatKey = null;
           setup = await ensureSetupState(internalRoot);
           if (!runtime && !state.starting && !state.running && !state.stopping) {
             publicUrl = connectionPublicUrl(setup.connection);
@@ -675,7 +792,7 @@ const server = http.createServer(async (req, res) => {
   }
 });
 async function launchWindow() {
-  await ensureNotoSansMono(stateDir).catch((error) => pushLog(pluginLogs, `[GUI] Noto Sans Mono setup failed: ${error.message}`, "warn"));
+  void ensureNotoSansMono(stateDir).catch((error) => pushLog(pluginLogs, `[GUI] Noto Sans Mono setup failed: ${error.message}`, "warn"));
   const url = `http://127.0.0.1:${guiPort}/`;
   windowLaunchedAt = Date.now();
   windowCloseRequestedAt = 0;
@@ -733,6 +850,7 @@ async function shutdown(reason, exitCode = 0) {
   const endedAt = new Date().toISOString();
   await persistSessionMeta({ endedAt, status: "closed", exitReason: reason, launcher: null });
   recordLifecycle("controller.shutdown-complete", { reason, endedAt });
+  flushPendingLogsSync();
   if (setupProcess?.pid) await taskkill(setupProcess.pid, { graceful: process.platform !== "win32" });
   await new Promise((resolve) => server.close(resolve));
   if (windowHost?.pid) await taskkill(windowHost.pid);
@@ -753,7 +871,7 @@ process.on("unhandledRejection", (error) => {
   recordLifecycle("controller.unhandled-rejection", { message: String(error) });
   void captureDiagnosticSnapshot("unhandled-rejection", { message: String(error) });
 });
-process.on("exit", (code) => { recordLifecycle("controller.exit", { code, shuttingDown }); });
+process.on("exit", (code) => { flushPendingLogsSync(); recordLifecycle("controller.exit", { code, shuttingDown }); });
 setInterval(() => {
   if (shuttingDown || !windowLaunchedAt || !windowReady) return;
   const heartbeat = classifyGuiHostHeartbeat({ now: Date.now(), windowLaunchedAt, lastHeartbeatAt: lastHostHeartbeatAt });
@@ -787,6 +905,7 @@ server.on("error", (error) => {
 server.listen(guiPort, "127.0.0.1", () => {
   recordLifecycle("controller.listen", { host: "127.0.0.1", port: guiPort });
   pushLog(pluginLogs, `[GUI] DevRelay control window ready on 127.0.0.1:${guiPort}`);
+  void pruneLogSessions().catch(() => {});
   void launchWindow().catch((error) => {
     pushLog(pluginLogs, `[GUI] Window launch failed: ${error.message}`, "error");
     process.stderr.write(`[GUI] Window launch failed: ${error.message}\n`);

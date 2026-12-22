@@ -10,6 +10,7 @@ const REFRESH_TOKEN_SECONDS = 90 * 24 * 60 * 60;
 const REQUIRED_SCOPE = "devrelay";
 const OFFLINE_SCOPE = "offline_access";
 const SUPPORTED_SCOPES = new Set([REQUIRED_SCOPE, OFFLINE_SCOPE]);
+const JWT_HEADER_B64 = Buffer.from(JSON.stringify({ alg: "HS256", typ: "JWT" })).toString("base64url");
 
 interface OAuthClient {
   clientId: string;
@@ -92,7 +93,10 @@ function nowSeconds(): number {
   return Math.floor(Date.now() / 1000);
 }
 function json(response: ServerResponse, status: number, value: unknown): void {
-  const body = JSON.stringify(value);
+  sendJson(response, status, JSON.stringify(value));
+}
+
+function sendJson(response: ServerResponse, status: number, body: string): void {
   response.writeHead(status, {
     "content-type": "application/json; charset=utf-8",
     "cache-control": "no-store",
@@ -175,6 +179,9 @@ export class DevRelayOAuthServer {
   readonly issuer: string;
   readonly resource: string;
   readonly metadataUrl: string;
+  private readonly protectedResourceMetadataPath: string;
+  private readonly protectedResourceMetadataJson: string;
+  private readonly authorizationServerMetadataJson: string;
   private readonly controlSecret: string;
   private readonly oauthDir: string;
   private readonly clientsPath: string;
@@ -185,6 +192,7 @@ export class DevRelayOAuthServer {
   private refreshTokens = new Map<string, RefreshTokenRecord>();
   private readonly codes = new Map<string, AuthorizationCode>();
   private readonly pending = new Map<string, PendingAuthorization>();
+  private readonly pendingWaiters = new Map<string, Set<() => void>>();
 
   private constructor(options: OAuthServerOptions) {
     this.issuer = options.issuer.replace(/\/$/, "");
@@ -196,7 +204,10 @@ export class DevRelayOAuthServer {
     this.signingKeyPath = path.join(this.oauthDir, "signing-key.txt");
     const resourceUrl = new URL(this.resource);
     const resourcePath = resourceUrl.pathname === "/" ? "" : resourceUrl.pathname.replace(/\/$/, "");
-    this.metadataUrl = `${this.issuer}/.well-known/oauth-protected-resource${resourcePath}`;
+    this.protectedResourceMetadataPath = `/.well-known/oauth-protected-resource${resourcePath}`;
+    this.metadataUrl = `${this.issuer}${this.protectedResourceMetadataPath}`;
+    this.protectedResourceMetadataJson = JSON.stringify(this.protectedResourceMetadata());
+    this.authorizationServerMetadataJson = JSON.stringify(this.authorizationServerMetadata());
   }
 
   static async create(options: OAuthServerOptions): Promise<DevRelayOAuthServer> {
@@ -206,9 +217,14 @@ export class DevRelayOAuthServer {
   }
   private async initialize(): Promise<void> {
     await mkdir(this.oauthDir, { recursive: true });
-    this.signingKey = await this.loadOrCreateSigningKey();
-    this.clients = new Map((await this.readJsonArray<OAuthClient>(this.clientsPath)).map((client) => [client.clientId, client]));
-    this.refreshTokens = new Map(Object.entries(await this.readJsonObject<RefreshTokenRecord>(this.refreshPath)));
+    const [signingKey, clientList, refreshObj] = await Promise.all([
+      this.loadOrCreateSigningKey(),
+      this.readJsonArray<OAuthClient>(this.clientsPath),
+      this.readJsonObject<RefreshTokenRecord>(this.refreshPath)
+    ]);
+    this.signingKey = signingKey;
+    this.clients = new Map(clientList.map((client) => [client.clientId, client]));
+    this.refreshTokens = new Map(Object.entries(refreshObj));
     await this.pruneRefreshTokens();
   }
 
@@ -243,17 +259,25 @@ export class DevRelayOAuthServer {
     await writeFile(this.refreshPath, `${JSON.stringify(Object.fromEntries(this.refreshTokens), null, 2)}\n`, "utf8");
   }
 
+  private notifyPending(id: string): void {
+    const waiters = this.pendingWaiters.get(id);
+    if (!waiters) return;
+    this.pendingWaiters.delete(id);
+    for (const wake of waiters) wake();
+  }
+
   private cleanupEphemeral(): void {
     const now = Date.now();
     for (const [code, record] of this.codes) if (record.expiresAt <= now) this.codes.delete(code);
     for (const [id, request] of this.pending) {
       if (request.expiresAt <= now || (request.status !== "pending" && request.createdAt + PENDING_SECONDS * 1000 <= now)) {
         this.pending.delete(id);
+        this.notifyPending(id);
       }
     }
   }
 
-  private async pruneRefreshTokens(): Promise<void> {
+  private pruneExpiredRefreshTokensInMemory(): boolean {
     const now = Date.now();
     let changed = false;
     for (const [hash, record] of this.refreshTokens) {
@@ -262,7 +286,11 @@ export class DevRelayOAuthServer {
         changed = true;
       }
     }
-    if (changed) await this.saveRefreshTokens();
+    return changed;
+  }
+
+  private async pruneRefreshTokens(): Promise<void> {
+    if (this.pruneExpiredRefreshTokensInMemory()) await this.saveRefreshTokens();
   }
 
   protectedResourceMetadata(): Record<string, unknown> {
@@ -306,7 +334,6 @@ export class DevRelayOAuthServer {
   }
   private signAccessToken(clientId: string, scope: string): { token: string; expiresIn: number } {
     const issuedAt = nowSeconds();
-    const header = base64url(JSON.stringify({ alg: "HS256", typ: "JWT" }));
     const payload = base64url(JSON.stringify({
       iss: this.issuer,
       aud: this.resource,
@@ -318,8 +345,8 @@ export class DevRelayOAuthServer {
       exp: issuedAt + ACCESS_TOKEN_SECONDS,
       jti: randomToken("jti_", 16)
     }));
-    const signature = createHmac("sha256", this.signingKey).update(`${header}.${payload}`).digest("base64url");
-    return { token: `${header}.${payload}.${signature}`, expiresIn: ACCESS_TOKEN_SECONDS };
+    const signature = createHmac("sha256", this.signingKey).update(`${JWT_HEADER_B64}.${payload}`).digest("base64url");
+    return { token: `${JWT_HEADER_B64}.${payload}.${signature}`, expiresIn: ACCESS_TOKEN_SECONDS };
   }
 
   verifyAccessToken(token: string): { clientId: string; scope: string } | null {
@@ -329,12 +356,15 @@ export class DevRelayOAuthServer {
       const [headerPart, payloadPart, signaturePart] = parts as [string, string, string];
       const expected = createHmac("sha256", this.signingKey).update(`${headerPart}.${payloadPart}`).digest("base64url");
       if (!safeEqualText(signaturePart, expected)) return null;
-      const header = JSON.parse(Buffer.from(headerPart, "base64url").toString("utf8"));
+      if (headerPart !== JWT_HEADER_B64) {
+        const header = JSON.parse(Buffer.from(headerPart, "base64url").toString("utf8"));
+        if (header.alg !== "HS256") return null;
+      }
       const payload = JSON.parse(Buffer.from(payloadPart, "base64url").toString("utf8"));
-      if (header.alg !== "HS256" || payload.iss !== this.issuer || payload.aud !== this.resource) return null;
+      if (payload.iss !== this.issuer || payload.aud !== this.resource) return null;
       const now = nowSeconds();
       if (!Number.isFinite(payload.exp) || payload.exp <= now || (payload.nbf && payload.nbf > now + 5)) return null;
-      if (typeof payload.scope !== "string" || !payload.scope.split(/\s+/).includes(REQUIRED_SCOPE)) return null;
+      if (typeof payload.scope !== "string" || (payload.scope !== REQUIRED_SCOPE && !payload.scope.split(/\s+/).includes(REQUIRED_SCOPE))) return null;
       if (typeof payload.client_id !== "string" || !this.clients.has(payload.client_id)) return null;
       return { clientId: payload.client_id, scope: payload.scope };
     } catch { return null; }
@@ -382,13 +412,12 @@ export class DevRelayOAuthServer {
       }));
   }
   async handleRoute(request: IncomingMessage, response: ServerResponse, url: URL): Promise<boolean> {
-    const protectedResourceMetadataPath = new URL(this.metadataUrl).pathname;
-    if (request.method === "GET" && (url.pathname === "/.well-known/oauth-protected-resource" || url.pathname === protectedResourceMetadataPath)) {
-      json(response, 200, this.protectedResourceMetadata());
+    if (request.method === "GET" && (url.pathname === "/.well-known/oauth-protected-resource" || url.pathname === this.protectedResourceMetadataPath)) {
+      sendJson(response, 200, this.protectedResourceMetadataJson);
       return true;
     }
     if (request.method === "GET" && url.pathname === "/.well-known/oauth-authorization-server") {
-      json(response, 200, this.authorizationServerMetadata());
+      sendJson(response, 200, this.authorizationServerMetadataJson);
       return true;
     }
     if (request.method === "POST" && url.pathname === "/oauth/register") {
@@ -540,6 +569,7 @@ export class DevRelayOAuthServer {
       if (existing.state) oldTarget.searchParams.set("state", existing.state);
       existing.status = "denied";
       existing.redirect = oldTarget.toString();
+      this.notifyPending(existing.id);
     }
     const id = randomToken("par_", 24);
     const createdAt = Date.now();
@@ -581,10 +611,35 @@ h1{font-size:18px;margin:0 0 18px}p{font-size:13px;line-height:1.7;margin:10px 0
     const id = url.searchParams.get("id") ?? "";
     const requestedWait = Number(url.searchParams.get("wait") ?? "0");
     const waitMs = Number.isFinite(requestedWait) ? Math.max(0, Math.min(25_000, Math.trunc(requestedWait))) : 0;
-    const deadline = Date.now() + waitMs;
     let request = this.pending.get(id);
-    while (request?.status === "pending" && Date.now() < deadline) {
-      await new Promise((resolve) => setTimeout(resolve, Math.min(100, Math.max(1, deadline - Date.now()))));
+    if (request?.status === "pending" && waitMs > 0) {
+      const remaining = Math.min(waitMs, Math.max(0, request.expiresAt - Date.now()));
+      if (remaining > 0) {
+        await new Promise<void>((resolve) => {
+          let settled = false;
+          const finish = () => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timer);
+            response.off("close", finish);
+            const waiters = this.pendingWaiters.get(id);
+            if (waiters) {
+              waiters.delete(finish);
+              if (waiters.size === 0) this.pendingWaiters.delete(id);
+            }
+            resolve();
+          };
+          let waiters = this.pendingWaiters.get(id);
+          if (!waiters) {
+            waiters = new Set();
+            this.pendingWaiters.set(id, waiters);
+          }
+          waiters.add(finish);
+          const timer = setTimeout(finish, remaining);
+          response.once("close", finish);
+        });
+      }
+      if (response.destroyed || response.writableEnded) return;
       this.cleanupEphemeral();
       request = this.pending.get(id);
     }
@@ -643,6 +698,7 @@ h1{font-size:18px;margin:0 0 18px}p{font-size:13px;line-height:1.7;margin:10px 0
     }
     if (request.state) target.searchParams.set("state", request.state);
     request.redirect = target.toString();
+    this.notifyPending(id);
     return true;
   }
 
@@ -682,16 +738,18 @@ h1{font-size:18px;margin:0 0 18px}p{font-size:13px;line-height:1.7;margin:10px 0
   }
 
   private async exchangeRefreshToken(form: URLSearchParams, response: ServerResponse): Promise<void> {
-    await this.pruneRefreshTokens();
+    const pruned = this.pruneExpiredRefreshTokensInMemory();
     const clientId = form.get("client_id") ?? "";
     const supplied = form.get("refresh_token") ?? "";
     const hash = tokenHash(supplied);
     const record = this.refreshTokens.get(hash);
     if (!record || !this.clients.has(clientId) || record.clientId !== clientId) {
+      if (pruned) await this.saveRefreshTokens();
       return oauthError(response, 400, "invalid_grant", "Refresh token is invalid or expired.");
     }
     const resource = form.get("resource") ?? record.resource;
     if (resource !== record.resource || resource !== this.resource) {
+      if (pruned) await this.saveRefreshTokens();
       return oauthError(response, 400, "invalid_target", "resource does not match the protected resource.");
     }
     let scope = record.scope;
@@ -699,15 +757,16 @@ h1{font-size:18px;margin:0 0 18px}p{font-size:13px;line-height:1.7;margin:10px 0
     if (requestedScope) {
       try { scope = parseScope(requestedScope); }
       catch (error) {
+        if (pruned) await this.saveRefreshTokens();
         return oauthError(response, 400, "invalid_scope", error instanceof Error ? error.message : "Invalid scope.");
       }
       const original = new Set(record.scope.split(/\s+/));
       if (scope.split(/\s+/).some((value) => !original.has(value))) {
+        if (pruned) await this.saveRefreshTokens();
         return oauthError(response, 400, "invalid_scope", "Refresh cannot expand the originally granted scope.");
       }
     }
     this.refreshTokens.delete(hash);
-    await this.saveRefreshTokens();
     json(response, 200, await this.issueTokens(clientId, resource, scope));
   }
 

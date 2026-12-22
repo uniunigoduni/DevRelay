@@ -335,11 +335,15 @@ internal/$rel"
 
 ensure_node_toolchain() {
   if [ "${DEVRELAY_BOOTSTRAP_SKIP_PATH_REFRESH:-}" != "1" ]; then
-    # Finder and desktop launchers start with a minimal PATH; borrow the login shell's PATH so
-    # node, npm, cloudflared, and tailscale resolve the same way they do in a terminal.
-    shell_path=$("${SHELL:-/bin/sh}" -ilc 'printf "\n__DEVRELAY_PATH__%s\n" "$PATH"' 2>/dev/null </dev/null | sed -n 's/^__DEVRELAY_PATH__//p' | tail -n 1)
-    PATH="${shell_path:+$shell_path:}$PATH:/opt/homebrew/bin:/usr/local/bin"
+    PATH="$PATH:/opt/homebrew/bin:/usr/local/bin"
     export PATH
+    if ! command -v node >/dev/null 2>&1 || ! command -v npm >/dev/null 2>&1; then
+      # Finder and desktop launchers start with a minimal PATH; borrow the login shell's PATH only
+      # when node or npm is not already reachable.
+      shell_path=$("${SHELL:-/bin/sh}" -ilc 'printf "\n__DEVRELAY_PATH__%s\n" "$PATH"' 2>/dev/null </dev/null | sed -n 's/^__DEVRELAY_PATH__//p' | tail -n 1)
+      PATH="${shell_path:+$shell_path:}$PATH"
+      export PATH
+    fi
   fi
 
   NODE_EXE=$(command -v node 2>/dev/null || true)
@@ -454,9 +458,9 @@ run_prepare() {
   tmp_out=$(mktemp "${TMPDIR:-/tmp}/devrelay-prepare.XXXXXX")
   write_log "INFO" "Running dependency preparation (force=$force_flag)."
   if [ "$force_flag" = "1" ]; then
-    DEVRELAY_FORCE_PREPARE=1 "$NODE_EXE" "$internal/gui/prepare.mjs" >"$tmp_out" 2>&1
+    DEVRELAY_SKIP_RUNNING_CHECK=1 DEVRELAY_FORCE_PREPARE=1 "$NODE_EXE" "$internal/gui/prepare.mjs" >"$tmp_out" 2>&1
   else
-    "$NODE_EXE" "$internal/gui/prepare.mjs" >"$tmp_out" 2>&1
+    DEVRELAY_SKIP_RUNNING_CHECK=1 "$NODE_EXE" "$internal/gui/prepare.mjs" >"$tmp_out" 2>&1
   fi
   prep_code=$?
   PREP_OUTPUT=$(cat "$tmp_out" 2>/dev/null || true)
@@ -509,7 +513,7 @@ cd "$internal" || fail_with_dialog "DevRelay's internal folder is missing."
 # Follow the latest published GitHub Release in a clean official checkout, as DevRelay.exe does on Windows.
 # A failed check only skips the update; 3 means a DevRelay window already owns this checkout.
 if [ -f "$internal/gui/release-update.mjs" ]; then
-  upd_out=$("$NODE_EXE" "$internal/gui/release-update.mjs" 2>&1)
+  upd_out=$(DEVRELAY_SKIP_RUNNING_CHECK=1 "$NODE_EXE" "$internal/gui/release-update.mjs" 2>&1)
   upd_code=$?
   if [ "$upd_code" -eq 3 ]; then
     exit 0
@@ -604,7 +608,7 @@ gui_pid=$!
 
 gui_ready=0
 ticks=0
-while [ "$ticks" -lt 60 ]; do
+while [ "$ticks" -lt 300 ]; do
   if test_local_http_ok "http://127.0.0.1:${gui_port}/api/state"; then
     gui_ready=1
     break
@@ -612,7 +616,7 @@ while [ "$ticks" -lt 60 ]; do
   if ! kill -0 "$gui_pid" 2>/dev/null; then
     break
   fi
-  sleep 0.25
+  sleep 0.05
   ticks=$((ticks + 1))
 done
 

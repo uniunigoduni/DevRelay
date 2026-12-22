@@ -115,6 +115,11 @@ export async function updateFromRelease({ projectRoot = defaultProjectRoot, stat
     const head = (await git(["rev-parse", "HEAD"])).stdout;
     if (dryRun) return await finish("checked", "Latest published release found. Dry run did not fetch or modify refs.", { tag, fromCommit: head });
 
+    const localTag = await git(["rev-parse", "--verify", "--quiet", `refs/tags/${tag}^{commit}`], { allowFailure: true });
+    if (localTag.code === 0 && localTag.stdout && localTag.stdout === head) {
+      return await finish("current", "Already on the latest published release.", { tag, fromCommit: head, toCommit: head });
+    }
+
     try {
       await git(["update-ref", "-d", tempRef], { allowFailure: true });
       await git(["fetch", "--quiet", "origin", `refs/tags/${tag}:${tempRef}`]);

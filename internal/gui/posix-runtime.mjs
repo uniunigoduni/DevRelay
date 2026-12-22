@@ -143,7 +143,7 @@ async function waitForPort(processHandle, timeoutMs = 12_000) {
       throw new Error(`DevRelay exited during startup with code ${result.code}.`);
     }
     if (await isPortOpen()) return;
-    await new Promise((resolve) => setTimeout(resolve, 250));
+    await new Promise((resolve) => setTimeout(resolve, 30));
   }
   throw new Error(`DevRelay did not become ready on ${mcpUrl}.`);
 }
@@ -197,7 +197,7 @@ async function startQuickTunnel(executable) {
     if (quick.child.exitCode !== null || quick.child.signalCode !== null) throw new Error("cloudflared temporary URL exited during startup.");
     const match = quick.outputTail.match(/https:\/\/[a-zA-Z0-9-]+\.trycloudflare\.com/);
     if (match) foundUrl = `${match[0]}/mcp`;
-    if (!foundUrl) await new Promise((resolve) => setTimeout(resolve, 250));
+    if (!foundUrl) await new Promise((resolve) => setTimeout(resolve, 30));
   }
   if (!foundUrl) throw new Error("Cloudflare temporary URL did not become available within 20 seconds.");
   return { running: quick, publicUrl: foundUrl };
@@ -224,7 +224,7 @@ async function startNamedTunnel(executable, settings, attempt = 0) {
     }
     const details = await readFile(logPath, "utf8").catch(() => "");
     if (details.includes("Registered tunnel connection")) return { running: tunnel, publicUrl: `https://${settings.hostname}/mcp` };
-    await new Promise((resolve) => setTimeout(resolve, 250));
+    await new Promise((resolve) => setTimeout(resolve, 30));
   }
   // Do not leave a failed start running while a recovery attempt launches its replacement.
   await stopFailedTunnel(tunnel);
@@ -294,7 +294,12 @@ async function runLauncher() {
   await chmod(stateDir, 0o700).catch(() => {});
   appendLifecycle("launcher.start", { parentPid: process.ppid, startedAt, port });
   await writeProcessState("launcher-started");
-  await ensureBuild({ log, run: (file, args) => runCommand(file, args, { env: process.env }) });
+  const skipBuild = process.env.DEVRELAY_SKIP_BUILD === "1"
+    && await exists(path.join(internalRoot, "dist", "src", "main.js"))
+    && await exists(path.join(internalRoot, "node_modules"));
+  if (!skipBuild) {
+    await ensureBuild({ log, run: (file, args) => runCommand(file, args, { env: process.env }) });
+  }
   const setup = await readJson(path.join(stateDir, "setup.json"));
   if (!setup?.completed || !setup.connection) throw new Error("DevRelay connection setup is incomplete. Open Connection Setup first.");
   currentConnection = setup.connection;
