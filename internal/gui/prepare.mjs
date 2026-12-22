@@ -30,6 +30,40 @@ export function shouldInstall({ hasNodeModules, recordedHash, lockHash }) {
   return !hasNodeModules || (recordedHash ?? lockHash) !== lockHash;
 }
 
+export async function ensureStartupSplash({
+  platform = process.platform,
+  root = internalRoot,
+  state = stateDir,
+  log = () => {}
+} = {}) {
+  if (platform !== "darwin" && platform !== "linux") return false;
+  const sourcePath = path.join(root, "gui", "splash", platform === "darwin" ? "macos-splash.m" : "linux-splash.c");
+  const binDir = path.join(state, "bin");
+  const outPath = path.join(binDir, "devrelay-splash");
+  const [srcStat, outStat] = await Promise.all([
+    stat(sourcePath).catch(() => null),
+    stat(outPath).catch(() => null)
+  ]);
+  if (!srcStat) return false;
+  if (outStat && outStat.mtimeMs >= srcStat.mtimeMs) return true;
+  await mkdir(binDir, { recursive: true, mode: 0o700 });
+  const compiler = platform === "darwin" ? "clang" : "cc";
+  const args = platform === "darwin"
+    ? ["-Os", "-fobjc-arc", "-framework", "Cocoa", sourcePath, "-o", outPath]
+    : ["-Os", sourcePath, "-o", outPath, "-ldl"];
+  try {
+    await new Promise((resolve, reject) => {
+      const child = spawn(compiler, args, { cwd: root, stdio: "ignore" });
+      child.once("error", reject);
+      child.once("exit", (code) => code === 0 ? resolve() : reject(new Error(`${compiler} exited with code ${code}`)));
+    });
+    return true;
+  } catch {
+    log("Skipping native startup splash build (compiler unavailable).");
+    return false;
+  }
+}
+
 export async function ensureBuild({ log, run, force = false }) {
   const entryPath = path.join(internalRoot, "dist", "src", "main.js");
   const statePath = path.join(stateDir, "launcher-state.json");
@@ -83,6 +117,7 @@ export async function ensureBuild({ log, run, force = false }) {
     };
     await writeFile(statePath, `${JSON.stringify(nextState, null, 2)}\n`, { encoding: "utf8", mode: 0o600 });
   }
+  await ensureStartupSplash({ log });
 }
 
 export async function guiIsRunning() {

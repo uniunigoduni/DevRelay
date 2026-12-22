@@ -5,6 +5,7 @@ using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Runtime.InteropServices.ComTypes;
 using System.Text;
+using System.Threading;
 
 [assembly: AssemblyTitle("DevRelay")]
 [assembly: AssemblyProduct("DevRelay")]
@@ -34,14 +35,21 @@ internal static class Program
     {
         string root = AppDomain.CurrentDomain.BaseDirectory.TrimEnd(Path.DirectorySeparatorChar);
         string logPath = GetLogPath(root);
+        string splashCloseFile = Path.Combine(Path.GetTempPath(), "devrelay-splash-" + Guid.NewGuid().ToString("N") + ".close");
+        NativeSplash splash = null;
         try
         {
             SetCurrentProcessExplicitAppUserModelID(AppUserModelId);
+            if (!String.Equals(Environment.GetEnvironmentVariable("DEVRELAY_BOOTSTRAP_SKIP_SPLASH"), "1", StringComparison.Ordinal))
+            {
+                splash = NativeSplash.Start(splashCloseFile, 25000);
+            }
             string bootstrap = Path.Combine(root, "internal", "gui", "Bootstrap-DevRelayGui.ps1");
             if (!File.Exists(bootstrap))
             {
                 string message = "DevRelay startup files were not found next to DevRelay.exe.\r\nExpected: " + bootstrap;
                 logPath = AppendLog(root, message);
+                if (splash != null) splash.CloseImmediate();
                 ShowError(message + "\r\n\r\nLog: " + logPath);
                 return 2;
             }
@@ -54,6 +62,7 @@ internal static class Program
             {
                 string message = "Windows PowerShell (powershell.exe) could not be found.";
                 logPath = AppendLog(root, message);
+                if (splash != null) splash.CloseImmediate();
                 ShowError("DevRelay could not start.\r\n\r\n" + message + "\r\n\r\nLog: " + logPath);
                 return 3;
             }
@@ -81,6 +90,7 @@ internal static class Program
             startInfo.EnvironmentVariables["DEVRELAY_LAUNCHER_SCRIPT"] = bootstrap;
             startInfo.EnvironmentVariables["DEVRELAY_LAUNCHER_OUT"] = outFile;
             startInfo.EnvironmentVariables["DEVRELAY_LAUNCHER_ERR"] = errFile;
+            startInfo.EnvironmentVariables["DEVRELAY_SPLASH_CLOSE_FILE"] = splashCloseFile;
 
             try
             {
@@ -88,6 +98,7 @@ internal static class Program
                 {
                     if (process == null)
                     {
+                        if (splash != null) splash.CloseImmediate();
                         string message = "Failed to start Windows PowerShell for DevRelay bootstrap.";
                         logPath = AppendLog(root, message);
                         ShowError("DevRelay could not start.\r\n\r\n" + message + "\r\n\r\nLog: " + logPath);
@@ -96,6 +107,10 @@ internal static class Program
 
                     process.WaitForExit();
                     int exitCode = process.ExitCode;
+                    if (exitCode != 0)
+                    {
+                        if (splash != null) splash.CloseImmediate();
+                    }
                     if (exitCode != 0 && exitCode != DialogHandledExitCode)
                     {
                         string errText = ReadTextSafe(errFile).Trim();
@@ -120,10 +135,14 @@ internal static class Program
                 TryDeleteFile(outFile);
                 TryDeleteFile(errFile);
             }
+            if (splash != null) splash.WaitForSignalOrTimeout(10000);
+            TryDeleteFile(splashCloseFile);
             return 0;
         }
         catch (Exception ex)
         {
+            if (splash != null) splash.CloseImmediate();
+            TryDeleteFile(splashCloseFile);
             string message = "DevRelay could not start.\r\n\r\n" + ex.Message;
             logPath = AppendLog(root, message + "\r\n" + ex.ToString());
             ShowError(message + "\r\n\r\nLog: " + logPath);
@@ -324,4 +343,349 @@ internal static class Program
         void Resolve(IntPtr hwnd, uint flags);
         void SetPath([MarshalAs(UnmanagedType.LPWStr)] string file);
     }
+}
+
+internal sealed class NativeSplash
+{
+    private const uint WS_POPUP = 0x80000000u;
+    private const uint WS_VISIBLE = 0x10000000u;
+    private const uint WS_EX_TOPMOST = 0x00000008u;
+    private const uint WS_EX_TOOLWINDOW = 0x00000080u;
+    private const uint WM_PAINT = 0x000Fu;
+    private const uint WM_CLOSE = 0x0010u;
+    private const uint WM_DESTROY = 0x0002u;
+    private const uint WM_TIMER = 0x0113u;
+    private const uint WM_ERASEBKGND = 0x0014u;
+    private const uint DT_LEFT = 0x00000000u;
+    private const uint DT_SINGLELINE = 0x00000020u;
+    private const uint DT_VCENTER = 0x00000004u;
+    private const int SM_CXSCREEN = 0;
+    private const int SM_CYSCREEN = 1;
+    private const int TRANSPARENT = 1;
+    private const int FW_SEMIBOLD = 600;
+    private const int FW_NORMAL = 400;
+    private const int Width = 272;
+    private const int Height = 84;
+
+    private delegate IntPtr WndProcDelegate(IntPtr hwnd, uint msg, IntPtr wParam, IntPtr lParam);
+
+    private readonly string _signalFile;
+    private readonly int _timeoutMs;
+    private readonly ManualResetEvent _closedEvent = new ManualResetEvent(false);
+    private volatile IntPtr _hwnd = IntPtr.Zero;
+    private volatile bool _closeRequested;
+    private WndProcDelegate _wndProc;
+    private Thread _thread;
+
+    private NativeSplash(string signalFile, int timeoutMs)
+    {
+        _signalFile = signalFile;
+        _timeoutMs = timeoutMs;
+    }
+
+    public static NativeSplash Start(string signalFile, int timeoutMs)
+    {
+        try
+        {
+            NativeSplash splash = new NativeSplash(signalFile, timeoutMs);
+            splash._thread = new Thread(splash.RunMessageLoop);
+            splash._thread.IsBackground = true;
+            splash._thread.SetApartmentState(ApartmentState.STA);
+            splash._thread.Start();
+            return splash;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    public void CloseImmediate()
+    {
+        _closeRequested = true;
+        IntPtr hwnd = _hwnd;
+        if (hwnd != IntPtr.Zero) PostMessageW(hwnd, WM_CLOSE, IntPtr.Zero, IntPtr.Zero);
+        _closedEvent.WaitOne(1500);
+    }
+
+    public void WaitForSignalOrTimeout(int waitMs)
+    {
+        if (!_closedEvent.WaitOne(waitMs))
+        {
+            CloseImmediate();
+        }
+    }
+
+    private void RunMessageLoop()
+    {
+        IntPtr hInstance = GetModuleHandleW(null);
+        string className = "DevRelayStartupSplash_" + Guid.NewGuid().ToString("N");
+        _wndProc = HandleMessage;
+
+        try
+        {
+            WNDCLASSEXW wc = new WNDCLASSEXW();
+            wc.cbSize = (uint)Marshal.SizeOf(typeof(WNDCLASSEXW));
+            wc.lpfnWndProc = Marshal.GetFunctionPointerForDelegate(_wndProc);
+            wc.hInstance = hInstance;
+            wc.lpszClassName = className;
+
+            if (RegisterClassExW(ref wc) == 0) return;
+
+            int screenW = GetSystemMetrics(SM_CXSCREEN);
+            int screenH = GetSystemMetrics(SM_CYSCREEN);
+            int x = Math.Max(0, (screenW - Width) / 2);
+            int y = Math.Max(0, (screenH - Height) / 2);
+
+            IntPtr hwnd = CreateWindowExW(
+                WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
+                className,
+                "DevRelay",
+                WS_POPUP | WS_VISIBLE,
+                x, y, Width, Height,
+                IntPtr.Zero, IntPtr.Zero, hInstance, IntPtr.Zero
+            );
+            if (hwnd == IntPtr.Zero) return;
+            _hwnd = hwnd;
+
+            ShowWindow(hwnd, 8); // SW_SHOWNA (do not steal focus)
+            UpdateWindow(hwnd);
+            SetTimer(hwnd, new IntPtr(1), 25u, IntPtr.Zero);
+
+            int startedAt = Environment.TickCount;
+            if (_closeRequested || File.Exists(_signalFile))
+            {
+                PostMessageW(hwnd, WM_CLOSE, IntPtr.Zero, IntPtr.Zero);
+            }
+
+            MSG msg;
+            while (GetMessageW(out msg, IntPtr.Zero, 0u, 0u) > 0)
+            {
+                if (msg.message == WM_TIMER)
+                {
+                    int elapsed = unchecked(Environment.TickCount - startedAt);
+                    if (_closeRequested || elapsed >= _timeoutMs || File.Exists(_signalFile))
+                    {
+                        PostMessageW(hwnd, WM_CLOSE, IntPtr.Zero, IntPtr.Zero);
+                    }
+                }
+                TranslateMessage(ref msg);
+                DispatchMessageW(ref msg);
+            }
+        }
+        catch
+        {
+            // Splash is strictly best-effort and must never block DevRelay startup.
+        }
+        finally
+        {
+            _hwnd = IntPtr.Zero;
+            _closedEvent.Set();
+        }
+    }
+
+    private IntPtr HandleMessage(IntPtr hwnd, uint msg, IntPtr wParam, IntPtr lParam)
+    {
+        if (msg == WM_ERASEBKGND) return new IntPtr(1);
+        if (msg == WM_PAINT)
+        {
+            PAINTSTRUCT ps;
+            IntPtr hdc = BeginPaint(hwnd, out ps);
+            if (hdc != IntPtr.Zero)
+            {
+                try
+                {
+                    RECT full = new RECT { Left = 0, Top = 0, Right = Width, Bottom = Height };
+                    IntPtr bgBrush = CreateSolidBrush(0x00271811u); // #111827 (BGR)
+                    IntPtr borderBrush = CreateSolidBrush(0x00554133u); // #334155 (BGR)
+                    try
+                    {
+                        FillRect(hdc, ref full, bgBrush);
+                        FrameRect(hdc, ref full, borderBrush);
+                    }
+                    finally
+                    {
+                        if (bgBrush != IntPtr.Zero) DeleteObject(bgBrush);
+                        if (borderBrush != IntPtr.Zero) DeleteObject(borderBrush);
+                    }
+
+                    SetBkMode(hdc, TRANSPARENT);
+
+                    IntPtr titleFont = CreateFontW(-19, 0, 0, 0, FW_SEMIBOLD, 0, 0, 0, 1, 0, 0, 5, 0, "Segoe UI");
+                    IntPtr oldFont = titleFont != IntPtr.Zero ? SelectObject(hdc, titleFont) : IntPtr.Zero;
+                    SetTextColor(hdc, 0x00F9F5F1u); // #f1f5f9
+                    RECT titleRect = new RECT { Left = 20, Top = 18, Right = Width - 20, Bottom = 44 };
+                    DrawTextW(hdc, "DevRelay", -1, ref titleRect, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
+                    if (oldFont != IntPtr.Zero) SelectObject(hdc, oldFont);
+                    if (titleFont != IntPtr.Zero) DeleteObject(titleFont);
+
+                    IntPtr subFont = CreateFontW(-15, 0, 0, 0, FW_NORMAL, 0, 0, 0, 1, 0, 0, 5, 0, "Segoe UI");
+                    oldFont = subFont != IntPtr.Zero ? SelectObject(hdc, subFont) : IntPtr.Zero;
+                    SetTextColor(hdc, 0x00B8A394u); // #94a3b8
+                    RECT subRect = new RECT { Left = 20, Top = 46, Right = Width - 20, Bottom = 68 };
+                    DrawTextW(hdc, "Starting...", -1, ref subRect, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
+                    if (oldFont != IntPtr.Zero) SelectObject(hdc, oldFont);
+                    if (subFont != IntPtr.Zero) DeleteObject(subFont);
+                }
+                finally
+                {
+                    EndPaint(hwnd, ref ps);
+                }
+            }
+            return IntPtr.Zero;
+        }
+        if (msg == WM_CLOSE)
+        {
+            KillTimer(hwnd, new IntPtr(1));
+            DestroyWindow(hwnd);
+            return IntPtr.Zero;
+        }
+        if (msg == WM_DESTROY)
+        {
+            PostQuitMessage(0);
+            return IntPtr.Zero;
+        }
+        return DefWindowProcW(hwnd, msg, wParam, lParam);
+    }
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct WNDCLASSEXW
+    {
+        public uint cbSize;
+        public uint style;
+        public IntPtr lpfnWndProc;
+        public int cbClsExtra;
+        public int cbWndExtra;
+        public IntPtr hInstance;
+        public IntPtr hIcon;
+        public IntPtr hCursor;
+        public IntPtr hbrBackground;
+        public string lpszMenuName;
+        public string lpszClassName;
+        public IntPtr hIconSm;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct RECT
+    {
+        public int Left;
+        public int Top;
+        public int Right;
+        public int Bottom;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct PAINTSTRUCT
+    {
+        public IntPtr hdc;
+        public int fErase;
+        public RECT rcPaint;
+        public int fRestore;
+        public int fIncUpdate;
+        [MarshalAs(UnmanagedType.ByValArray, SizeConst = 32)]
+        public byte[] rgbReserved;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct POINT
+    {
+        public int X;
+        public int Y;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct MSG
+    {
+        public IntPtr hwnd;
+        public uint message;
+        public IntPtr wParam;
+        public IntPtr lParam;
+        public uint time;
+        public POINT pt;
+    }
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
+    private static extern IntPtr GetModuleHandleW(string lpModuleName);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern ushort RegisterClassExW(ref WNDCLASSEXW lpwcx);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern IntPtr CreateWindowExW(
+        uint dwExStyle, string lpClassName, string lpWindowName, uint dwStyle,
+        int x, int y, int nWidth, int nHeight,
+        IntPtr hWndParent, IntPtr hMenu, IntPtr hInstance, IntPtr lpParam);
+
+    [DllImport("user32.dll")]
+    private static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+
+    [DllImport("user32.dll")]
+    private static extern bool UpdateWindow(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr SetTimer(IntPtr hWnd, IntPtr nIDEvent, uint uElapse, IntPtr lpTimerFunc);
+
+    [DllImport("user32.dll")]
+    private static extern bool KillTimer(IntPtr hWnd, IntPtr uIDEvent);
+
+    [DllImport("user32.dll")]
+    private static extern int GetMessageW(out MSG lpMsg, IntPtr hWnd, uint wMsgFilterMin, uint wMsgFilterMax);
+
+    [DllImport("user32.dll")]
+    private static extern bool TranslateMessage(ref MSG lpMsg);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr DispatchMessageW(ref MSG lpMsg);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr DefWindowProcW(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
+
+    [DllImport("user32.dll")]
+    private static extern bool PostMessageW(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
+
+    [DllImport("user32.dll")]
+    private static extern bool DestroyWindow(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    private static extern void PostQuitMessage(int nExitCode);
+
+    [DllImport("user32.dll")]
+    private static extern int GetSystemMetrics(int nIndex);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr BeginPaint(IntPtr hWnd, out PAINTSTRUCT lpPaint);
+
+    [DllImport("user32.dll")]
+    private static extern bool EndPaint(IntPtr hWnd, ref PAINTSTRUCT lpPaint);
+
+    [DllImport("user32.dll")]
+    private static extern int FillRect(IntPtr hDC, ref RECT lprc, IntPtr hbr);
+
+    [DllImport("user32.dll")]
+    private static extern int FrameRect(IntPtr hDC, ref RECT lprc, IntPtr hbr);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern int DrawTextW(IntPtr hdc, string lpchText, int cchText, ref RECT lprc, uint format);
+
+    [DllImport("gdi32.dll")]
+    private static extern IntPtr CreateSolidBrush(uint crColor);
+
+    [DllImport("gdi32.dll")]
+    private static extern bool DeleteObject(IntPtr hObject);
+
+    [DllImport("gdi32.dll")]
+    private static extern int SetBkMode(IntPtr hdc, int mode);
+
+    [DllImport("gdi32.dll")]
+    private static extern uint SetTextColor(IntPtr hdc, uint color);
+
+    [DllImport("gdi32.dll")]
+    private static extern IntPtr SelectObject(IntPtr hdc, IntPtr h);
+
+    [DllImport("gdi32.dll", CharSet = CharSet.Unicode)]
+    private static extern IntPtr CreateFontW(
+        int cHeight, int cWidth, int cEscapement, int cOrientation, int cWeight,
+        uint bItalic, uint bUnderline, uint bStrikeOut, uint iCharSet,
+        uint iOutPrecision, uint iClipPrecision, uint iQuality, uint iPitchAndFamily,
+        string pszFaceName);
 }

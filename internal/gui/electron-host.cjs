@@ -142,6 +142,19 @@ function applyTheme(value) {
   pageView?.setBackgroundColor(BACKGROUNDS[theme]);
 }
 
+function closeStartupSplash() {
+  const signalFile = process.env.DEVRELAY_SPLASH_CLOSE_FILE;
+  if (signalFile) {
+    try { fs.writeFileSync(signalFile, "ready\n"); } catch {}
+    delete process.env.DEVRELAY_SPLASH_CLOSE_FILE;
+  }
+  const splashPid = Number(process.env.DEVRELAY_SPLASH_PID);
+  if (Number.isInteger(splashPid) && splashPid > 0) {
+    try { process.kill(splashPid, "SIGTERM"); } catch {}
+    delete process.env.DEVRELAY_SPLASH_PID;
+  }
+}
+
 function bringToFront() {
   if (!mainWindow || mainWindow.isDestroyed()) return;
   if (mainWindow.isMinimized()) mainWindow.restore();
@@ -296,6 +309,7 @@ async function createWindow() {
     pageView.webContents.loadURL(targetUrl)
   ]);
   pushChromeState();
+  closeStartupSplash();
   bringToFront();
   pageView.webContents.focus();
   void saveBounds();
@@ -313,6 +327,7 @@ app.whenReady().then(() => {
   if (process.platform === "darwin") app.dock?.setIcon(iconPath);
   return createWindow();
 }).catch((error) => {
+  closeStartupSplash();
   console.error(`[DevRelay GUI] ${error.message}`);
   app.quit();
 });

@@ -146,7 +146,15 @@ function Show-StartupDialog([string]$Message, [string]$Title = "DevRelay", [stri
   }
 }
 
+function Close-StartupSplash {
+  $signalFile = $env:DEVRELAY_SPLASH_CLOSE_FILE
+  if ($signalFile) {
+    try { [IO.File]::WriteAllText($signalFile, "close`n", (New-Object Text.UTF8Encoding($false))) } catch { }
+  }
+}
+
 function Show-AlreadyRunningDialog([string]$Kind, [int]$Port) {
+  Close-StartupSplash
   $headline = if ($Kind -eq "setup") {
     "DevRelay Connection Setup is already running on 127.0.0.1:$Port."
   } else {
@@ -165,6 +173,7 @@ function Show-AlreadyRunningDialog([string]$Kind, [int]$Port) {
 }
 
 function Fail-WithDialog([string]$Summary, [string]$Details = "", [string]$Hint = "") {
+  Close-StartupSplash
   $lines = @($Summary)
   $tail = Format-OutputTail $Details
   if ($tail) {
@@ -614,6 +623,7 @@ try {
     }
     $stateCheck = Invoke-CapturedProcess -FilePath $toolchain.NodePath -Arguments @($SetupStateScript, $InternalRoot) -WorkingDirectory $InternalRoot
     if ($stateCheck.ExitCode -eq 10) {
+      Close-StartupSplash
       Write-BootstrapLog "INFO" "Setup wizard closed before completion; exiting."
       exit 0
     }
