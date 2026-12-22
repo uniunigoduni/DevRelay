@@ -5,7 +5,8 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import {
-  cloudflaredAssetName, copyPrivateCredential, ensureCloudflareCredential, extractCloudflaredArchive,
+  assertCloudflareTunnelAvailableForMachine, cloudflaredAssetName, copyPrivateCredential,
+  defaultCloudflareTunnelName, ensureCloudflareCredential, extractCloudflaredArchive,
   extractOpenAITunnelClientArchive, isCloudflareTunnelId, resolveCloudflareNamedCredentialsPath,
   selectOpenAITunnelClientAsset, tailscalePath
 } from "./provider-actions.mjs";
@@ -212,4 +213,40 @@ test("Cloudflare named credentials resolve relative paths and recover from stale
       null
     );
   } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test("Cloudflare default tunnel names are derived per hostname within 64 characters", () => {
+  assert.equal(defaultCloudflareTunnelName("devrelay.example.test"), "devrelay-devrelay-example-test");
+  assert.equal(defaultCloudflareTunnelName("laptop.example.test"), "devrelay-laptop-example-test");
+  assert.notEqual(
+    defaultCloudflareTunnelName("desktop.example.test"),
+    defaultCloudflareTunnelName("laptop.example.test")
+  );
+  const longA = "very-long-machine-alpha-node-01.subdomain.internal.example.test";
+  const longB = "very-long-machine-alpha-node-02.subdomain.internal.example.test";
+  const tunnelA = defaultCloudflareTunnelName(longA);
+  const tunnelB = defaultCloudflareTunnelName(longB);
+  assert.ok(tunnelA.length <= 64, tunnelA);
+  assert.ok(tunnelB.length <= 64, tunnelB);
+  assert.match(tunnelA, /^[a-z0-9-]+$/);
+  assert.notEqual(tunnelA, tunnelB);
+});
+
+test("Cloudflare tunnel reuse guard rejects tunnels active on another machine", () => {
+  const activeTunnel = {
+    id: "11111111-2222-3333-4444-555555555555",
+    name: "devrelay",
+    connections: [{ id: "conn-1" }]
+  };
+  assert.doesNotThrow(() => assertCloudflareTunnelAvailableForMachine(null, null, "devrelay"));
+  assert.doesNotThrow(() => assertCloudflareTunnelAvailableForMachine({ ...activeTunnel, connections: [] }, null, "devrelay"));
+  assert.doesNotThrow(() => assertCloudflareTunnelAvailableForMachine(activeTunnel, { tunnelId: activeTunnel.id }, "devrelay"));
+  assert.throws(
+    () => assertCloudflareTunnelAvailableForMachine(activeTunnel, null, "devrelay"),
+    /already has active connector\(s\) on another machine/
+  );
+  assert.throws(
+    () => assertCloudflareTunnelAvailableForMachine(activeTunnel, { tunnelId: "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee" }, "devrelay"),
+    /already has active connector\(s\) on another machine/
+  );
 });

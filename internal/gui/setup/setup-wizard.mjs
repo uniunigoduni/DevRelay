@@ -399,7 +399,7 @@ async function handleAction(body) {
     { needsUser: true }
   );
   if (action === "cloudflare-named") return await withBusy("Preparing Cloudflare hostname...", async () => {
-    const result = await runSetupAction("ConfigureCloudflareNamed", { hostname: body.hostname, tunnelName: body.tunnelName || "devrelay" });
+    const result = await runSetupAction("ConfigureCloudflareNamed", { hostname: body.hostname, tunnelName: body.tunnelName ?? "" });
     draftConnection = { kind: "https", provider: "cloudflare", variant: "named", publicUrl: result.publicUrl };
     draftReady = true;
     await activatePreparedSetup();

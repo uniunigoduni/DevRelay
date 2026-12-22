@@ -297,3 +297,31 @@ function Resolve-DevRelayCloudflareNamedConfig([string]$StateDir, $Settings) {
     credentialsPath = $credentialsPath
   }
 }
+
+function Get-DevRelayDefaultCloudflareTunnelName([string]$Hostname) {
+  $normalized = ([string]$Hostname).Trim().ToLowerInvariant()
+  $slug = ([regex]::Replace($normalized, '[^a-z0-9]+', '-')).Trim('-')
+  if ([string]::IsNullOrWhiteSpace($slug)) { return "devrelay" }
+  $candidate = "devrelay-$slug"
+  if ($candidate.Length -le 64) { return $candidate }
+  $sha = [Security.Cryptography.SHA256]::Create()
+  try {
+    $bytes = [Text.Encoding]::UTF8.GetBytes($normalized)
+    $hash = ([BitConverter]::ToString($sha.ComputeHash($bytes)).Replace('-', '')).ToLowerInvariant().Substring(0, 8)
+  } finally {
+    $sha.Dispose()
+  }
+  $prefix = $candidate.Substring(0, 55).TrimEnd('-')
+  return "$prefix-$hash"
+}
+
+function Assert-DevRelayCloudflareTunnelAvailable($ExistingTunnel, $LocalNamedConfig, [string]$TunnelName) {
+  if ($null -eq $ExistingTunnel) { return }
+  $rawConnections = Get-DevRelayObjectValue $ExistingTunnel "connections" $null
+  $connections = if ($null -eq $rawConnections) { @() } else { @($rawConnections) }
+  $existingId = ([string](Get-DevRelayObjectValue $ExistingTunnel "id" "")).Trim()
+  $localId = ([string](Get-DevRelayObjectValue $LocalNamedConfig "tunnelId" "")).Trim()
+  if (@($connections).Count -gt 0 -and $localId -ne $existingId) {
+    throw "Cloudflare tunnel `"$TunnelName`" already has active connector(s) on another machine. Use a different hostname or tunnel name so traffic is not split across machines."
+  }
+}

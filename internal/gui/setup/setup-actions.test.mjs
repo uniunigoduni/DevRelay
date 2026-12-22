@@ -5,6 +5,7 @@ import { access, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { defaultCloudflareTunnelName } from "./provider-actions.mjs";
 
 const setupDir = path.dirname(fileURLToPath(import.meta.url));
 const setupActions = path.resolve(setupDir, "../../scripts/DevRelay-SetupActions.ps1");
@@ -171,6 +172,46 @@ test("Resolve-DevRelayCloudflareNamedConfig handles relative, moved, legacy, and
     assert.equal(noConfig.code, 0, noConfig.stderr);
     assert.equal(JSON.parse(noConfig.stdout).credentialsPath, credPath);
     assert.equal(JSON.parse(noConfig.stdout).sourceConfigPath, null);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("Windows Cloudflare default tunnel name and active-connector guard match POSIX behavior", { skip: process.platform !== "win32" }, async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "devrelay-cf-tunnel-name-test-"));
+  const probeScript = path.join(root, "probe.ps1");
+  const shortHost = "laptop.example.test";
+  const longHost = "very-long-machine-alpha-node-01.subdomain.internal.example.test";
+  try {
+    await writeFile(
+      probeScript,
+      [
+        "param([string]$Tools, [string]$ShortHost, [string]$LongHost)",
+        "Set-StrictMode -Version Latest",
+        "$ErrorActionPreference = 'Stop'",
+        ". $Tools",
+        "$shortName = Get-DevRelayDefaultCloudflareTunnelName -Hostname $ShortHost",
+        "$longName = Get-DevRelayDefaultCloudflareTunnelName -Hostname $LongHost",
+        "$active = [pscustomobject]@{ id = '11111111-2222-3333-4444-555555555555'; connections = @([pscustomobject]@{ id = 'c1' }) }",
+        "Assert-DevRelayCloudflareTunnelAvailable -ExistingTunnel $active -LocalNamedConfig ([pscustomobject]@{ tunnelId = '11111111-2222-3333-4444-555555555555' }) -TunnelName 'devrelay'",
+        "$rejected = $false",
+        "try { Assert-DevRelayCloudflareTunnelAvailable -ExistingTunnel $active -LocalNamedConfig $null -TunnelName 'devrelay' } catch { if ($_.Exception.Message -match 'already has active connector') { $rejected = $true } else { throw } }",
+        "[pscustomobject]@{ shortName = $shortName; longName = $longName; rejected = $rejected } | ConvertTo-Json -Compress"
+      ].join("\r\n"),
+      "utf8"
+    );
+    const res = await run("powershell.exe", [
+      "-NoLogo", "-NoProfile", "-ExecutionPolicy", "Bypass",
+      "-File", probeScript,
+      "-Tools", providerTools,
+      "-ShortHost", shortHost,
+      "-LongHost", longHost
+    ]);
+    assert.equal(res.code, 0, res.stderr);
+    const parsed = JSON.parse(res.stdout);
+    assert.equal(parsed.shortName, defaultCloudflareTunnelName(shortHost));
+    assert.equal(parsed.longName, defaultCloudflareTunnelName(longHost));
+    assert.equal(parsed.rejected, true);
   } finally {
     await rm(root, { recursive: true, force: true });
   }

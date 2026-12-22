@@ -243,13 +243,20 @@ try {
     $hostname = ([string]$request.hostname).Trim().ToLowerInvariant()
     $tunnelName = ([string]$request.tunnelName).Trim()
     if ($hostname -notmatch '^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$' -or $hostname -notmatch '\.') { throw "Enter a valid full hostname such as devrelay.example.com." }
-    if ([string]::IsNullOrWhiteSpace($tunnelName)) { $tunnelName = "devrelay" }
+    if ([string]::IsNullOrWhiteSpace($tunnelName)) { $tunnelName = Get-DevRelayDefaultCloudflareTunnelName -Hostname $hostname }
     $exe = Ensure-DevRelayCloudflared
     $certPath = Join-Path $HOME ".cloudflared\cert.pem"
     if (-not (Test-Path -LiteralPath $certPath)) { throw "Sign in to Cloudflare before using this hostname." }
     $list = Invoke-DevRelayExternal $exe @("tunnel", "list", "--output", "json")
     $tunnels = ConvertFrom-DevRelayJsonArrayOutput $list.Output
     $existing = $tunnels | Where-Object { [string]$_.name -eq $tunnelName } | Select-Object -First 1
+    $localNamed = $null
+    foreach ($candidatePath in @($CloudflareNamedPath, $LegacyNamedPath)) {
+      if (Test-Path -LiteralPath $candidatePath) {
+        try { $localNamed = Get-Content -LiteralPath $candidatePath -Raw -Encoding UTF8 | ConvertFrom-Json; break } catch {}
+      }
+    }
+    Assert-DevRelayCloudflareTunnelAvailable -ExistingTunnel $existing -LocalNamedConfig $localNamed -TunnelName $tunnelName
     $tunnelId = if ($existing) { [string]$existing.id } else { "" }
     if (-not $tunnelId) {
       $created = Invoke-DevRelayExternal $exe @("tunnel", "create", $tunnelName)

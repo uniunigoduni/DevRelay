@@ -333,6 +333,30 @@ async function ensureOpenAIClient(root = internalRoot) {
   } finally { await rm(tempDir, { recursive: true, force: true }); }
 }
 
+export function defaultCloudflareTunnelName(hostname) {
+  const normalized = String(hostname ?? "").trim().toLowerCase();
+  const slug = normalized.replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
+  if (!slug) return "devrelay";
+  const candidate = `devrelay-${slug}`;
+  if (candidate.length <= 64) return candidate;
+  const hash = createHash("sha256").update(normalized).digest("hex").slice(0, 8);
+  const prefix = candidate.slice(0, 55).replace(/-+$/g, "");
+  return `${prefix}-${hash}`;
+}
+
+export function assertCloudflareTunnelAvailableForMachine(existingTunnel, localNamedConfig, tunnelName) {
+  if (!existingTunnel) return;
+  const connections = Array.isArray(existingTunnel.connections) ? existingTunnel.connections : [];
+  const existingId = String(existingTunnel.id ?? "").trim();
+  const localTunnelId = String(localNamedConfig?.tunnelId ?? "").trim();
+  if (connections.length > 0 && localTunnelId !== existingId) {
+    throw new Error(
+      `Cloudflare tunnel "${tunnelName}" already has active connector(s) on another machine. ` +
+      `Use a different hostname or tunnel name so traffic is not split across machines.`
+    );
+  }
+}
+
 export function isCloudflareTunnelId(value) {
   return typeof value === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value);
 }
@@ -461,14 +485,16 @@ export async function runProviderAction(action, input = {}, {
 
   if (action === "ConfigureCloudflareNamed") {
     const hostname = String(input.hostname ?? "").trim().toLowerCase();
-    const tunnelName = String(input.tunnelName ?? "devrelay").trim() || "devrelay";
     if (!/^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$/.test(hostname) || !hostname.includes(".")) throw new Error("Enter a valid full hostname such as devrelay.example.com.");
     if (/(?:^|\.)example\.(?:com|net|org)$/.test(hostname)) throw new Error("The example hostname is a placeholder. Enter a real hostname in a Cloudflare-managed zone.");
+    const tunnelName = String(input.tunnelName ?? "").trim() || defaultCloudflareTunnelName(hostname);
     if (!/^[a-zA-Z0-9_-]{1,64}$/.test(tunnelName)) throw new Error("Tunnel name may contain letters, numbers, underscores, and hyphens.");
     if (!(await readFile(certPath).then(() => true, () => false))) throw new Error("Sign in to Cloudflare before using this hostname.");
     const executable = await ensureCloudflared(stateDir);
     const list = await runChecked(executable, ["tunnel", "list", "--output", "json"], { signal });
     const existing = parseJsonArray(list.stdout).find((item) => item.name === tunnelName);
+    const localNamed = (await readJson(cloudflareNamedPath)) || (await readJson(legacyNamedPath));
+    assertCloudflareTunnelAvailableForMachine(existing, localNamed, tunnelName);
     let tunnelId = existing?.id;
     if (!tunnelId) {
       const created = await runChecked(executable, ["tunnel", "create", tunnelName], { onOutput, signal });
