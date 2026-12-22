@@ -16,10 +16,10 @@
   --app-pad-bottom: 5px;
   --settings-pad: 12px;
   --window-radius: 8px;
-  --panel-radius: 6px;
-  --control-radius: 3px;
+  --panel-radius: 4px;
+  --control-radius: 2px;
   --modal-pad: 18px;
-  --modal-radius: 10px;
+  --modal-radius: 8px;
   --modal-control-radius: 4px;
 }
 :root[data-theme="black-soft"] {

@@ -12,8 +12,8 @@
   --danger: #9b2c22;
   --good: #355f45;
   --card-pad: 12px;
-  --radius: 6px;
-  --radius-inner: 3px;
+  --radius: 4px;
+  --radius-inner: 2px;
 }
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
