@@ -335,15 +335,11 @@ internal/$rel"
 
 ensure_node_toolchain() {
   if [ "${DEVRELAY_BOOTSTRAP_SKIP_PATH_REFRESH:-}" != "1" ]; then
-    PATH="$PATH:/opt/homebrew/bin:/usr/local/bin"
+    # Finder and desktop launchers start with a minimal PATH; borrow the login shell's PATH so
+    # node, npm, cloudflared, and tailscale resolve the same way they do in a terminal.
+    shell_path=$("${SHELL:-/bin/sh}" -ilc 'printf "\n__DEVRELAY_PATH__%s\n" "$PATH"' 2>/dev/null </dev/null | sed -n 's/^__DEVRELAY_PATH__//p' | tail -n 1)
+    PATH="${shell_path:+$shell_path:}$PATH:/opt/homebrew/bin:/usr/local/bin"
     export PATH
-    if ! command -v node >/dev/null 2>&1 || ! command -v npm >/dev/null 2>&1; then
-      # Finder and desktop launchers start with a minimal PATH; borrow the login shell's PATH only
-      # when node or npm is not already reachable.
-      shell_path=$("${SHELL:-/bin/sh}" -ilc 'printf "\n__DEVRELAY_PATH__%s\n" "$PATH"' 2>/dev/null </dev/null | sed -n 's/^__DEVRELAY_PATH__//p' | tail -n 1)
-      PATH="${shell_path:+$shell_path:}$PATH"
-      export PATH
-    fi
   fi
 
   NODE_EXE=$(command -v node 2>/dev/null || true)
